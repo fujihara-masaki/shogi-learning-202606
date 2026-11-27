@@ -90,6 +90,58 @@ ordinary permission不明、spend control不明もfail-closedとし、過去値�
 は本実装環境の直接取得が接続エラーとなり本文未確認。当該版の公式repository/schemaを根拠にした。
 Windows利用者は現説明・導入済み版のschema・自分の条件も確認する。公式のnullable定義は全制限不存在の根拠ではない。
 
+## 2026-11-28追加確認：workspaceRoutingの限定対応
+
+利用者のWindowsで旧HEAD `7a8d16ec47c7fe8ee8d2f9a58772624f81cd795d` を実行した記録は**失敗として保持**する。
+利用者申告のoperation IDは `638f54f8247040ecabdfdf14dd6ac43a`、終了3、`unsupported_account_schema`、
+usage unknown・diagnostic_complete false・real_usage false、cleanup_confirmed true、worker未接続。
+Python3.12.10/Node24.15.0/npm12.0.2/CLI0.167.0、既存ChatGPTログイン、絶対codex.cmd、
+CODEX_HOME書込み、生成schema/計画blobのhash一致は利用者が確認した事実であり、開発環境で再実測したものではない。
+追加診断で`workspaceRouting: object`の存在だけが判明し、**内部項目・生値は未確認**のまま。
+今回のfixtureをその実応答のコピーと扱わず、旧失敗を修正後の成功へ書き換えない。
+
+確認日は2026-11-28 JST。参照はすべて既述の固定commit
+`086ccc833bc9cf01024ad2dd6af7dbd421b6bf9a`であり、最新mainへ追随していない。
+
+| 固定版公式資料 | 確認したこと |
+| --- | --- |
+| [GetAccountResponse.json](https://github.com/openai/codex/blob/086ccc833bc9cf01024ad2dd6af7dbd421b6bf9a/codex-rs/app-server-protocol/schema/json/v2/GetAccountResponse.json) | 既存のSHA-256 `1d44d4274ea35e1f866c4b0e3db64678fab108914c276353bdc3b1b0de286459`を再照合。root propertiesからroutingは除かれるが、definitionsにはWorkspaceRouting/列挙値が残る。rootにadditionalProperties:falseはない |
+| [protocol/v2/account.rs](https://github.com/openai/codex/blob/086ccc833bc9cf01024ad2dd6af7dbd421b6bf9a/codex-rs/app-server-protocol/src/protocol/v2/account.rs#L583) | `workspace_routing: Option<WorkspaceRouting>`にexperimental注記。内側は必須のString 3項目、overrideは3列挙。取得したRust fileの実byte SHA-256は `8768b6d379a1045522c72b678ac812e1e0aedfbf73f7948c31e479192ada76cc` |
+| [export.rs](https://github.com/openai/codex/blob/086ccc833bc9cf01024ad2dd6af7dbd421b6bf9a/codex-rs/app-server-protocol/src/export.rs#L250) | 通常schema生成はexperimental fieldを除外する。schemaのpropertiesにないことと、wire応答に存在しないことは別 |
+| [workspace_routing.rs](https://github.com/openai/codex/blob/086ccc833bc9cf01024ad2dd6af7dbd421b6bf9a/codex-rs/app-server/src/request_processors/account_processor/workspace_routing.rs#L258) | account/readはroutingを組み立てて応答。auth.get_account_id()と同じidのaccounts/check entryを選び、entry.idをchatgptAccountIdへ渡す。backendOriginは解決済みHTTPS originのascii_serialization |
+| [account_processor.rs](https://github.com/openai/codex/blob/086ccc833bc9cf01024ad2dd6af7dbd421b6bf9a/codex-rs/app-server/src/request_processors/account_processor.rs#L1250) | usage側accountIdはbackend response.account_id。ordinaryUsageAllowedはactive auth.get_account_id()とuser IDの一致を確認して返すため、routing IDとusage IDは同じ選択workspaceを指す場合に一致すべきもの |
+| [transport.rs](https://github.com/openai/codex/blob/086ccc833bc9cf01024ad2dd6af7dbd421b6bf9a/codex-rs/app-server/src/transport.rs#L180) / [outgoing_message.rs](https://github.com/openai/codex/blob/086ccc833bc9cf01024ad2dd6af7dbd421b6bf9a/codex-rs/app-server-transport/src/outgoing_message.rs) | experimentalApi=falseの送信filterは特定server requestを扱い、account/read Responseは素通し。ResponseはSerializeされる。今回の注記だけではresponse fieldを除去しない |
+
+以上は当該sourceの処理経路の確認であり、公式Rust一式をビルド/実行した結果ではない。
+通常JSON schemaが追加propertyを禁止していなくても、本PoCは未知top-level keyを拒否する独自の安全契約を維持する。
+今回だけ、固定Rust定義で確認できた`workspaceRouting` 1キーを限定拡張する。experimentalApiはfalseのまま。
+CLI版・認証方式・CODEX_HOMEを変更せず、送信するJSON-RPC methodも増やさない。
+
+| account/readの状態 | 検査・同一性への反映 |
+| --- | --- |
+| key欠落 | `workspace_routing.state=missing`。nullやobjectへ自動補完しない |
+| 明示null | `state=null`。欠落とは別条件。公式Optionの非object状態であり、他の制限/経路が存在しないという証明ではない |
+| object | `chatgptAccountId/backendOrigin/accountRoutingOverride`が厳密にすべて必要。未知の内部key・必須key欠落・不正型は拒否 |
+| 不正型・未知の列挙値 | `unsupported_workspace_routing_schema`等で停止し、usage許可へ進めない。生値は診断理由へ入れない |
+
+objectは非空StringのID、ASCIIのHTTPS origin（userinfo・非root path・query・fragment・control文字等を拒否）、
+`NO_CONSTRAINT/us/us_cr`のいずれかのoverrideを要求する。これらの列挙名は**公式仕様の候補**で、利用者の実観測値ではない。
+backendOriginに文字列NO_CONSTRAINTを受け入れる処理はない。公式実装はそのbackend指示を先に解決してHTTPS originを返す。
+`workspaceRouting`以外の未知top-level keyは従来どおり`unsupported_account_schema`。
+
+routingの生ID・origin・overrideは保存しない。検証済みobject全体のcondition HMACと、routing IDのHMACだけを保持する。
+routing IDのHMACとusage accountIdのHMACを同じ既存key/方式で照合し、不一致は`routing_usage_account_mismatch`で拒否する。
+欠落/nullではこの追加ID照合はできず、そのavailabilityの限界を記録するが、従来のaccount/plan/usage-ID確認は省略しない。
+stateとHMACをaccount/read前後の比較と承認bindingに含めるため、routing ID・origin・override・欠落/null/objectの変化は
+旧承認を不正に再利用できない。HMACのためにURL等を同値へ書き換える処理はなく、表記差でも再確認を要求する。
+既存の承認失効guard/結果不明・証拠欠落・診断完了判定も維持する。
+
+生成schemaの既存hashは変更せず、`contract`表示に当該拡張の項目と同一性方式を明記する。
+このAPI契約hash・実装/文書hashの変更を旧承認へ自動反映しない。新しい実観測・根拠確認・利用者の明示承認が必要である。
+固定版から構造を特定できたため、今回の実装に追加の生データ採取は必要ない。
+実Windowsの内部構造がこの限定契約に適合するかは修正後の利用者observeで確認し、未知形式なら保留を維持する。
+修正後のWindows実接続・実承認は未確認であり、模擬stdio成功を実接続成功とは呼ばない。
+
 ## 記録・承認・秘密情報
 
 新CLIは`python -m scripts.seed_loop.live_usage --session ID COMMAND ...`。
@@ -160,7 +212,7 @@ byte証拠hashは無変換SHA-256。working treeのCRLF hashとGit blob hashを�
 
 ## Windowsでの後日確認手順
 
-**Windows live未確認。実承認・日時・観測値はここに作らない。**
+**修正後のWindows live未確認。旧HEADの失敗は上記の利用者申告記録として保持する。実承認・成功日時・観測値を代筆しない。**
 準備PR本文の最終HEAD欄を`$ExpectedHead`へ貼る。自己参照を避けるため本書へ自身のcommit SHAを埋めない。
 PR本文には実際の最終HEADを指定した呼出例を置く。通常アプリ/checkpointを保全する専用の新規checkoutだけを使う。
 以下は通常PowerShellのscript block。全native callは存在確認と終了値を確認し、古いLASTEXITCODEへ進まない。
@@ -306,5 +358,5 @@ LinuxでのWindows専用skip、旧Linux専用試験のWindows skipを明記す�
 | 実接続受入 | 利用者のWindowsで現応答→実承認→新read→保存→判定→終了を実測。高使用率停止でも通信を別記できる |
 | 1件PoC開始 | 実worker等の後続機能/審査が揃い、開始時fresh gateが通る。今回未達成 |
 
-実装環境にはWindows executorがなく、Windows実アカウント接続・実環境承認は未実施。
+今回の開発環境にはWindows executorがなく、実アカウント接続・実環境承認は実行していない。利用者の旧HEAD失敗記録とは区別する。
 開発者の本準備PRへのcommit/push/PR作成は依頼で許可された開発操作であり、controllerの機能ではない。

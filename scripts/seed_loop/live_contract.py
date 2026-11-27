@@ -3,6 +3,7 @@ from datetime import datetime
 import hashlib
 import hmac
 import re
+from urllib.parse import urlsplit
 
 from .l2b_inputs import NAMES, classify, keys, require
 from .state import DEFAULT_CONFIG, LoopError, digest
@@ -18,11 +19,19 @@ SCHEMAS = {
     'GetAccountParams.ts': '73feed16e294673d984618e2264a32be4b20bfe45973fdba064bddd2e6c6c18a',
     'GetAccountRateLimitsParams.ts': '2777710a93776ec971d9f4a016b20d8f555525d1f40de4a5e7bec6e58ce37e97',
 }
+ROUTING_FIELDS = ('chatgptAccountId', 'backendOrigin', 'accountRoutingOverride')
+ROUTING_OVERRIDES = ('NO_CONSTRAINT', 'us', 'us_cr')
 CONTRACT = {'source_commit': SOURCE, 'cli_version': CLI, 'schema_sha256': SCHEMAS,
             'methods': ['initialize', 'initialized', 'account/read', 'account/rateLimits/read'],
             'usage_params': {'supportsLunaReserve': False, 'excludeResetCreditDetails': True},
             'account_params': {'refreshToken': False}, 'experimentalApi': False,
-            'requestAttestation': False}
+            'requestAttestation': False,
+            'account_response_extension': {
+                'key': 'workspaceRouting', 'states': ['missing', 'null', 'object'],
+                'required_object_fields': list(ROUTING_FIELDS),
+                'routing_overrides': list(ROUTING_OVERRIDES),
+                'backend_origin': 'resolved-https-origin',
+                'identity': 'routing-condition-and-account-id-hmac-v1'}}
 CONTRACT_HASH = digest(CONTRACT)
 SCOPE = ['api-provided-codex-windows-only', 'null-is-observation-not-permanent-absence',
          'other-buckets-hidden-billing-limits-unmonitored', 'workers-always-disconnected']
@@ -67,10 +76,44 @@ def config(value):
             'windows': [n for n in NAMES if value['expected'][n]['state'] == 'object']}
 
 
+def routing_origin(value):
+    """Validate the resolved HTTPS origin emitted by the pinned Rust implementation."""
+    if (not isinstance(value, str) or not value or not value.isascii() or
+            any(ord(c) < 33 or ord(c) == 127 for c in value) or '\\' in value):
+        return False
+    try:
+        parsed = urlsplit(value)
+        port = parsed.port  # Reject malformed/out-of-range ports without exposing their text.
+        return bool(parsed.scheme == 'https' and parsed.hostname and
+                    parsed.username is None and parsed.password is None and '%' not in parsed.netloc and
+                    parsed.path in ('', '/') and not parsed.query and not parsed.fragment and
+                    '?' not in value and '#' not in value and
+                    (port is None or 0 <= port <= 65535))
+    except ValueError:
+        return False
+
+
+def workspace_routing(raw, key):
+    """Preserve missing/null; retain only keyed identity checks for validated objects."""
+    if 'workspaceRouting' not in raw:
+        return {'state': 'missing'}
+    value = raw['workspaceRouting']
+    if value is None:
+        return {'state': 'null'}
+    require(isinstance(value, dict) and set(value) == set(ROUTING_FIELDS) and
+            isinstance(value['chatgptAccountId'], str) and bool(value['chatgptAccountId']) and
+            isinstance(value['accountRoutingOverride'], str) and
+            value['accountRoutingOverride'] in ROUTING_OVERRIDES,
+            'unsupported_workspace_routing_schema')
+    require(routing_origin(value['backendOrigin']), 'invalid_workspace_routing_origin')
+    return {'state': 'object', 'condition_hmac': fingerprint(key, value),
+            'account_id_hmac': fingerprint(key, value['chatgptAccountId'])}
+
+
 def account_read(raw, key):
     """No raw identity leaves this function; a second account/read must agree."""
     try:
-        require(isinstance(raw, dict) and not set(raw) - {'account', 'requiresOpenaiAuth'} and
+        require(isinstance(raw, dict) and not set(raw) - {'account', 'requiresOpenaiAuth', 'workspaceRouting'} and
                 type(raw.get('requiresOpenaiAuth')) is bool, 'unsupported_account_schema')
         a = raw.get('account')
         require(isinstance(a, dict) and not set(a) - {'type', 'email', 'planType', 'workspaceName'} and
@@ -80,7 +123,8 @@ def account_read(raw, key):
                 'chatgpt_account_conditions_unavailable')
         return {'auth_type': 'chatgpt', 'plan_type': a['planType'],
                 'account_read_hmac': fingerprint(key, a),
-                'identity_method': 'account-read-and-usage-account-id-hmac'}
+                'workspace_routing': workspace_routing(raw, key),
+                'identity_method': 'account-read-routing-and-usage-account-id-hmac-v1'}
     except LoopError as exc:
         raise ProtocolError(str(exc)) from None
 
@@ -202,6 +246,10 @@ def audit(raw, value, context, key, origin):
         account = context.get('account')
         if isinstance(account, dict) and isinstance(raw_id, str) and raw_id:
             evidence['account'] = {**account, 'usage_account_hmac': fingerprint(key, raw_id)}
+            routing = account.get('workspace_routing', {})
+            if (routing.get('state') == 'object' and
+                    routing.get('account_id_hmac') != evidence['account']['usage_account_hmac']):
+                reason = reason or 'routing_usage_account_mismatch'
         else:
             reason = reason or 'account_identity_unavailable'
         if isinstance(selected, dict) and metadata_shape(selected):
