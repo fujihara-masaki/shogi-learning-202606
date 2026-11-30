@@ -179,7 +179,7 @@ def reset_credits_shape(value):
     return True
 
 
-def audit(raw, value, context, key, origin):
+def audit(raw, value, context, key, origin, *, expected_request_id=2):
     """ID-matched raw -> allowlisted evidence. No mock protocol/adoption is used."""
     evidence = {'kind': 'seed-loop-live-audit', 'version': 1, 'origin': origin,
                 'provider': 'codex-app-server' if origin == 'live' else 'test-stdio-app-server',
@@ -187,7 +187,7 @@ def audit(raw, value, context, key, origin):
                 'windows': {}, 'S': [], 'schema_reason': None, 'monitoring_reason': None,
                 'server_reason': None, 'account': None, 'metadata': {}}
     reason = None
-    if (context.get('cli_version') != CLI or context.get('request_id') != 2 or
+    if (context.get('cli_version') != CLI or context.get('request_id') != expected_request_id or
             context.get('method') != 'account/rateLimits/read'):
         reason = 'protocol_conditions_changed'
     selected = None
