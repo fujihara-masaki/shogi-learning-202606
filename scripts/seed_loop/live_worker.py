@@ -615,7 +615,7 @@ class Worker:
             self.state = self.ledger.load()
             self.ledger.verify_owners(self.state)
             if self.state['phase'] == 'completed':
-                return self.state
+                raise ProtocolError('already_completed')
             used = self.state['attempts'] == 1
             if used or self.state['pending'] is not None:
                 check(resume and ident == self.state['approval_id'], 'prior_intent_or_attempt_requires_recovery')

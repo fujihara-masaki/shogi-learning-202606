@@ -24,11 +24,11 @@ TEST_ARGS = ['--test-origin', '--task', c.TASK]
 
 
 class Case:
-    def __init__(self, root):
+    def __init__(self, root, *, approval_timing=None):
         self.root = root
         self.ledger = Ledger(root)
         worker.initialize(root)
-        w = worker.Worker(root)
+        w = worker.Worker(root, approval_timing)
         candidate = w.observe()
         self.id = candidate['candidate_id']
         w.approve(self.id, 'APPROVE-TEST ' + candidate['candidate_hash'])
@@ -50,15 +50,17 @@ class Case:
         return [self.ledger.evidence(ref) for ref in self.ledger.load()['evidence']
                 if ref['name'].startswith(prefix + '-')]
 
-    def cli(self, action):
-        return [sys.executable, '-m', 'scripts.seed_loop.live_worker', action, *TEST_ARGS,
-                '--approval-id', self.id]
+    def cli(self, action, *, with_approval=True):
+        command = [sys.executable, '-m', 'scripts.seed_loop.live_worker', action, *TEST_ARGS]
+        if with_approval:
+            command += ['--approval-id', self.id]
+        return command
 
 
 @contextmanager
-def case():
+def case(*, approval_timing=None):
     with tempfile.TemporaryDirectory(prefix='L2b worker 日本語 空白 ') as directory:
-        yield Case(Path(directory))
+        yield Case(Path(directory), approval_timing=approval_timing)
 
 
 def eventually(predicate):
@@ -103,6 +105,86 @@ class WorkerTests(unittest.TestCase):
                 code, state = settle(process)
             self.assertEqual((code, state['reason']), (3, c.LIVE_BLOCKER))
             self.assertEqual(list(Path(directory).iterdir()), [])
+
+    def test_completed_status_and_start_resume_leave_history_unchanged(self):
+        with case() as f:
+            controller = worker.Worker(f.root)
+            other = controller.observe()
+            controller.approve(other['candidate_id'], 'APPROVE-TEST ' + other['candidate_hash'])
+            completed = f.run()
+            self.assertEqual(completed['phase'], 'completed')
+            checkpoint = f.ledger.checkpoint.read_bytes()
+            trace = f.trace()
+            self.assertEqual(f.count('turn/start'), 1)
+            f.scenario(used=30)
+
+            for paused in (False, True):
+                if paused:
+                    with separate(f.cli('pause', with_approval=False), f.root) as child:
+                        self.assertEqual(settle(child)[0], 0)
+                marker = f.ledger.pause_path().read_bytes() if paused else None
+                with separate(f.cli('status', with_approval=False), f.root) as child:
+                    code, status = settle(child)
+                self.assertEqual((code, status['phase'], status['attempts'], status['repairs']),
+                                 (0, 'completed', 1, 0))
+                self.assertEqual(status['pause_requested'], paused)
+                for action in ('start', 'resume'):
+                    for approval, ident in (('original', f.id), ('missing', None),
+                                            ('different', other['candidate_id'])):
+                        with self.subTest(action=action, approval=approval, paused=paused):
+                            args = f.cli(action, with_approval=False)
+                            if ident is not None:
+                                args += ['--approval-id', ident]
+                            with separate(args, f.root) as child:
+                                code, result = settle(child)
+                            self.assertEqual((code, result['reason']), (3, 'already_completed'))
+                            self.assertFalse(result['worker_connected'])
+                            self.assertFalse(result['worker_start_permitted'])
+                            self.assertEqual(f.trace(), trace)
+                self.assertEqual(f.ledger.paused(), paused)
+                if paused:
+                    self.assertEqual(f.ledger.pause_path().read_bytes(), marker)
+                self.assertEqual(f.ledger.checkpoint.read_bytes(), checkpoint)
+                self.assertEqual(f.ledger.load(), completed)
+
+    def test_completed_start_resume_with_expired_approval(self):
+        past = datetime.now(timezone.utc) - timedelta(hours=25)
+        timing = worker.Timing(wall=lambda: past)
+        with case(approval_timing=timing) as f:
+            completed = f.run(timing=timing)
+            self.assertEqual((completed['phase'], completed['attempts'], completed['repairs']),
+                             ('completed', 1, 0))
+            self.assertEqual(f.count('turn/start'), 1)
+            trace = f.trace()
+            for action in ('start', 'resume'):
+                with self.subTest(action=action), separate(f.cli(action), f.root) as child:
+                    code, result = settle(child)
+                    self.assertEqual((code, result['reason']), (3, 'already_completed'))
+                    self.assertEqual(f.trace(), trace)
+                    self.assertEqual(f.ledger.load(), completed)
+
+    def test_completed_status_start_resume_reject_missing_evidence(self):
+        for missing in ('terminal', 'ownership'):
+            with self.subTest(missing=missing), case() as f:
+                completed = f.run()
+                self.assertEqual((completed['phase'], completed['attempts'], completed['repairs']),
+                                 ('completed', 1, 0))
+                self.assertEqual(f.count('turn/start'), 1)
+                checkpoint = f.ledger.checkpoint.read_bytes()
+                trace = f.trace()
+                if missing == 'terminal':
+                    proof = next(p for p in completed['evidence'] if p['name'].startswith('terminal-'))
+                    path = f.ledger.directory / 'evidence' / (proof['name'] + '.json')
+                else:
+                    path = f.ledger.owner_dir(completed['owners'][-1]['token']) / 'result.json'
+                path.unlink()
+                for action in ('status', 'start', 'resume'):
+                    with self.subTest(action=action), separate(f.cli(action), f.root) as child:
+                        code, result = settle(child)
+                        self.assertEqual((code, result['reason']),
+                                         (2, 'operation_input_lock_or_evidence_error'))
+                        self.assertEqual(f.trace(), trace)
+                        self.assertEqual(f.ledger.checkpoint.read_bytes(), checkpoint)
 
     def test_unapproved_old_and_other_run_ids_cannot_start(self):
         with case() as f:
@@ -199,12 +281,28 @@ class WorkerTests(unittest.TestCase):
                 self.assertEqual((s['phase'], s['reason'], s['remote'], s['no_new_stage']),
                                  ('stopped', 'no_new_task', 'completed', True))
                 self.assertEqual(f.count('turn/interrupt'), 0)
+                reads = f.count('account/rateLimits/read')
                 f.scenario(used=25)
                 self.assertEqual(f.run(resume=True)['reason'], 'no_new_task')
+                self.assertEqual(f.count('account/rateLimits/read'), reads + 1)
+                self.assertEqual(f.count('turn/start'), 1)
                 f.scenario(used=1)
+                terminal = next(p for p in s['evidence'] if p['name'].startswith('terminal-'))
+                evidence = f.ledger.directory / 'evidence' / (terminal['name'] + '.json')
+                saved = evidence.read_bytes()
+                trace = f.trace()
+                evidence.unlink()
+                try:
+                    with separate(f.cli('resume'), f.root) as child:
+                        self.assertEqual(settle(child)[0], 2)
+                    self.assertEqual(f.trace(), trace)
+                finally:
+                    evidence.write_bytes(saved)
                 with separate(f.cli('resume'), f.root) as child:
                     code, resumed = settle(child)
                 self.assertEqual((code, resumed['phase'], f.count('turn/start')), (0, 'completed', 1))
+                self.assertEqual((resumed['attempts'], resumed['repairs']), (1, 0))
+                self.assertEqual(f.count('account/rateLimits/read'), reads + 2)
 
     def test_active_faults_interrupt_same_turn_once(self):
         cases = {'hold': 'budget_stop', 'unknown': 'window_invalid_or_missing',

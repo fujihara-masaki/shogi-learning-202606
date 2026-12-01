@@ -105,6 +105,7 @@
 | `stopped`（予約前） | 原因を解消し、明示resumeでfresh gate。必要なら新しい模擬候補と承認を使用。 |
 | `stopped`（健全な成功候補、pauseまたは25%） | 別controllerで明示resume。fresh gateを再実行して同じ候補を採用できます。turn/start増分0。 |
 | `stopped`（予算停止、失敗、異常、隔離） | 出力の再採用と新turnを拒否。1 turnの累計を維持します。 |
+| `completed`（完了確定済み） | `status` は完了記録を表示。 `start` と `resume` は `already_completed` で停止します。 |
 
 ## 固定stdioの操作
 
@@ -121,14 +122,20 @@ python -m scripts.seed_loop.live_worker start --test-origin --task $Task --appro
 python -m scripts.seed_loop.live_worker status --test-origin --task $Task
 ```
 
-別ターミナルでpauseを要求できます。停止理由をstatusで確認してから別プロセスでresumeします。
+別ターミナルでpauseを要求できます。停止理由をstatusで確認し、完了未確定のtaskは別プロセスでresumeできます。
 
 ```powershell
 python -m scripts.seed_loop.live_worker pause --test-origin --task seed-loop-smoke
 python -m scripts.seed_loop.live_worker resume --test-origin --task seed-loop-smoke --approval-id $Candidate.candidate_id
 ```
 
-終了0は要求操作の完了、2は入力・OS lock・保存・証拠操作エラー、3は安全停止／保留です。 `status` は台帳・参照evidenceを検査し、現在の開始許可を発行しません。正規の未承認見本は [設定見本](opening-seed-loop-l2b1b.example.json) に記載しています。読み込んで実行するCLIはありません。
+| 状態・操作 | 終了コードと結果 |
+| --- | --- |
+| 完了確定済みの `status` | 台帳と参照証拠が健全なら0。過去の `phase=completed`、attempt 1・repair 0、pauseの有無を表示します。 |
+| 完了確定済みの `start` / `resume` | 台帳と所有証拠を検証後、3と `reason=already_completed` を返します。承認IDの有無・期限やpauseの有無によらず、完了記録を保存したまま通信なしで停止します。 |
+| 成功済みturnを保持する完了未確定の `resume` | 試験承認、全証拠と所有終了、fresh usageの照合がすべて通れば0で完了確定します。停止条件は3です。新しい `turn/start` は発行されません。 |
+
+入力・OS lock・保存・証拠の検証に失敗した場合は終了2です。 `status` が示すのは記録済みの情報です。未承認の設定見本は文書用です。 [設定見本](opening-seed-loop-l2b1b.example.json)
 
 ## Windowsでのレビュー後の確認
 
