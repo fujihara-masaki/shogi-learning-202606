@@ -1,0 +1,414 @@
+{
+  "codex_source": "086ccc833bc9cf01024ad2dd6af7dbd421b6bf9a",
+  "cli": "0.167.0",
+  "platform": "Linux x86_64",
+  "transport": "isolated loopback HTTP/SSE; stable App Server stdio",
+  "scope": "Direct wire definitions across top-level tools and additional_tools; nested patch mention, client search results and mock rejections. Registry dump and real backend capabilities unobserved.",
+  "hash": "SHA-256; definitions sorted JSON object keys, original array order, compact UTF-8 without final LF; config and catalog are exact fixture bytes",
+  "real_inference": false,
+  "real_account": false,
+  "cases": [
+    {
+      "case": "bundled",
+      "catalog": null,
+      "config": "ccfae8f3100c706481bcfa0094aa8124f62e789c89c424dc1c086a06f9d8a2f7",
+      "requests": [
+        {
+          "definitions_sha256": "3b0d8a71eda90ed63b457a4ec1756d92d79a756f197ce53ccebc0ad9efda033e",
+          "model": "gpt-5.6-luna",
+          "names": [
+            [
+              "functions",
+              "exec"
+            ],
+            [
+              "functions",
+              "request_user_input"
+            ],
+            [
+              "functions",
+              "wait"
+            ]
+          ],
+          "nested_patch_mentioned": true,
+          "outputs": []
+        }
+      ]
+    },
+    {
+      "case": "stock",
+      "catalog": "08a53c6cca2e5d8a1b2547763d4e8633d6c1cab4d24544bf6083f8a26a2853c8",
+      "config": "7248f6256a20206c3261b92c3b7ba6aaaab33ce95639953345482ba0b5fc559b",
+      "requests": [
+        {
+          "definitions_sha256": "3b0d8a71eda90ed63b457a4ec1756d92d79a756f197ce53ccebc0ad9efda033e",
+          "model": "gpt-5.6-luna",
+          "names": [
+            [
+              "functions",
+              "exec"
+            ],
+            [
+              "functions",
+              "request_user_input"
+            ],
+            [
+              "functions",
+              "wait"
+            ]
+          ],
+          "nested_patch_mentioned": true,
+          "outputs": []
+        }
+      ]
+    },
+    {
+      "case": "positive",
+      "catalog": "ba884cb0314031ffd294e730af8c88c7bf6b4a5ac47d3c80fef5e69a0488ca68",
+      "config": "05242e230f8c13ce1d0f96d68055c5fa1e02506530365c77e4bc8820491c93c1",
+      "requests": [
+        {
+          "definitions_sha256": "fbd2e50d0d5dea03d46cc51c379375f172b87a31b9ff8674b8fc8e7996ba6bac",
+          "model": "gpt-5.6-luna",
+          "names": [
+            [
+              "functions",
+              "apply_patch"
+            ],
+            [
+              "functions",
+              "exec_command"
+            ],
+            [
+              "functions",
+              "write_stdin"
+            ]
+          ],
+          "nested_patch_mentioned": false,
+          "outputs": []
+        }
+      ]
+    },
+    {
+      "case": "patch_off",
+      "catalog": "f1529f0ee77a4e3694441b932fada47ce853780447abbb59d3b2d56e568c6d2e",
+      "config": "e75ba0059b9318e8212f962be56ed7beae5e97133b03fbd9317e3010701ea52f",
+      "requests": [
+        {
+          "definitions_sha256": "a2d5a9e9c38bb355abbaa2e2de07ae1f10139b0a59da1c93435293e5dd3a1219",
+          "model": "gpt-5.6-luna",
+          "names": [
+            [
+              "functions",
+              "exec_command"
+            ],
+            [
+              "functions",
+              "write_stdin"
+            ]
+          ],
+          "nested_patch_mentioned": false,
+          "outputs": []
+        },
+        {
+          "definitions_sha256": "a2d5a9e9c38bb355abbaa2e2de07ae1f10139b0a59da1c93435293e5dd3a1219",
+          "model": "gpt-5.6-luna",
+          "names": [
+            [
+              "functions",
+              "exec_command"
+            ],
+            [
+              "functions",
+              "write_stdin"
+            ]
+          ],
+          "nested_patch_mentioned": false,
+          "outputs": [
+            [
+              "missing",
+              "unsupported call: fixture_absent"
+            ],
+            [
+              "patch",
+              "unsupported custom tool call: apply_patch"
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "case": "locked",
+      "catalog": "80b487350ffebe8521132b721e5110f189e84d7716822ac1d784d072d6ebfaec",
+      "config": "8d7b29947ce29190ec17f97aaedd8529613ac2c1e7f66bf04cbd22ba8e7ad8b8",
+      "requests": [
+        {
+          "definitions_sha256": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+          "model": "gpt-5.6-luna",
+          "names": [],
+          "nested_patch_mentioned": false,
+          "outputs": []
+        },
+        {
+          "definitions_sha256": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+          "model": "gpt-5.6-luna",
+          "names": [],
+          "nested_patch_mentioned": false,
+          "outputs": [
+            [
+              "default-alias",
+              "unsupported call: fixture_absent"
+            ],
+            [
+              "exec",
+              "unsupported call: exec_command"
+            ],
+            [
+              "missing",
+              "unsupported call: fixture_absent"
+            ],
+            [
+              "namespace",
+              "unsupported call: otherexec_command"
+            ],
+            [
+              "patch",
+              "unsupported custom tool call: apply_patch"
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "case": "search_off",
+      "catalog": "80b487350ffebe8521132b721e5110f189e84d7716822ac1d784d072d6ebfaec",
+      "config": "9a57dee708b2b4b944c07d19960e55aa349cef8752774a25e58f3c73b3311fea",
+      "requests": [
+        {
+          "definitions_sha256": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+          "model": "gpt-5.6-luna",
+          "names": [],
+          "nested_patch_mentioned": false,
+          "outputs": []
+        },
+        {
+          "definitions_sha256": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+          "model": "gpt-5.6-luna",
+          "names": [],
+          "nested_patch_mentioned": false,
+          "outputs": [
+            [
+              "exec",
+              "unsupported call: exec"
+            ],
+            [
+              "search",
+              "empty search result"
+            ],
+            [
+              "wait",
+              "unsupported call: wait"
+            ],
+            [
+              "write_stdin",
+              "unsupported call: write_stdin"
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "case": "malformed",
+      "catalog": "021fb596db81e6d02bf3d2586ee3981fe519f275c0ac9ca76bbcf2ebb4097d96",
+      "config": "e23f05526df119ccc26c2b04d66da3f3d41026d196e9e0aeef16aa762c797d62",
+      "rejected": true,
+      "requests": []
+    },
+    {
+      "case": "missing",
+      "catalog": "b00c7cf850f763a849d87efdc9f749075bcefe62c0ecff33cacaaf4c81b69c97",
+      "config": "51944b80802483f9f91a14323de3b345b49d4474fe4dea385a7c7277c6e6cd34",
+      "rejected": true,
+      "requests": []
+    },
+    {
+      "case": "empty",
+      "catalog": "4abe89aeeba35292092f9a84ec24400ab935b691836eab44e86f8ab230b8a980",
+      "config": "2973639c91ba3544815e1564131a542796691f1ecba81cfb5099db40bf632820",
+      "rejected": true,
+      "requests": []
+    },
+    {
+      "case": "enum_bad",
+      "catalog": "848ea40d05d0e43310037252b659ba39af2d17e7047e6ea0c9eefb731a84c88b",
+      "config": "2a5b6660fabd8f47f349e9f3fabe63d5829ddb0846781f5cc359e612280d4e3a",
+      "rejected": true,
+      "requests": []
+    },
+    {
+      "case": "no_file",
+      "catalog": null,
+      "config": "9713301a139c5fe752a5d8cf9f7196a92deeb1cd6528bdb602c7475d1dcbab00",
+      "rejected": true,
+      "requests": []
+    },
+    {
+      "case": "dup_on",
+      "catalog": "ac595fcf018cb63be729d6cdac722dcb2c9367f436871ae7f54b2ae09decf3a6",
+      "config": "edf68c0593a4bb73591ae30f3924fd6a1a5dc61333c6c4d50357c9a563d1d482",
+      "requests": [
+        {
+          "definitions_sha256": "433e9a564962d0d32c3015837d5554666e4a0f03c41374d4879343ae33f9c6fa",
+          "model": "gpt-5.6-luna",
+          "names": [
+            [
+              "functions",
+              "apply_patch"
+            ]
+          ],
+          "nested_patch_mentioned": false,
+          "outputs": []
+        }
+      ]
+    },
+    {
+      "case": "dup_off",
+      "catalog": "afbe85d8d30cbf145a69148ddf7a977521cf24d2085df64f9bf83090f625131c",
+      "config": "31384979729d2e6e0ec98b9970811c2fab69f6d57f562a093ad50fc60782d320",
+      "requests": [
+        {
+          "definitions_sha256": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+          "model": "gpt-5.6-luna",
+          "names": [],
+          "nested_patch_mentioned": false,
+          "outputs": []
+        }
+      ]
+    },
+    {
+      "case": "selector_bad",
+      "catalog": "1778edbb85de24d9f10dc667643236370f1b6145ab6d5495df0db694c347c6e7",
+      "config": "51bce1fb54ddd9d4375bb66cf95cb7fd07c57c8f0e05e532ec8c103105ae58a3",
+      "requests": [
+        {
+          "definitions_sha256": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+          "model": "gpt-5.6-luna",
+          "names": [],
+          "nested_patch_mentioned": false,
+          "outputs": []
+        }
+      ]
+    },
+    {
+      "case": "thread_override",
+      "catalog": "80b487350ffebe8521132b721e5110f189e84d7716822ac1d784d072d6ebfaec",
+      "config": "5996ab05e060309fae39057d1763584074fb68e72a74c4bb5283bd6107e57eee",
+      "requests": [
+        {
+          "definitions_sha256": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+          "model": "gpt-5.6-luna",
+          "names": [],
+          "nested_patch_mentioned": false,
+          "outputs": []
+        }
+      ]
+    },
+    {
+      "case": "feature_override",
+      "catalog": "80b487350ffebe8521132b721e5110f189e84d7716822ac1d784d072d6ebfaec",
+      "config": "f95d292cbaf065f25aa817a3ff209baa5a03519b8b976ce877b9242a76017d44",
+      "requests": [
+        {
+          "definitions_sha256": "26ae1604d3217ae76e4222bbd8ab5cc64162c2ab3374e90c6b779bee8419890c",
+          "model": "gpt-5.6-luna",
+          "names": [
+            [
+              "functions",
+              "update_plan"
+            ]
+          ],
+          "nested_patch_mentioned": false,
+          "outputs": []
+        }
+      ]
+    },
+    {
+      "case": "prefix",
+      "catalog": "80b487350ffebe8521132b721e5110f189e84d7716822ac1d784d072d6ebfaec",
+      "config": "a9671ad79782c27a8db365fea4b1f810f44bec4ccdc40317f88eb95094cc82f1",
+      "requests": [
+        {
+          "definitions_sha256": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+          "model": "gpt-5.6-luna-fixture",
+          "names": [],
+          "nested_patch_mentioned": false,
+          "outputs": []
+        }
+      ]
+    },
+    {
+      "case": "synthetic",
+      "catalog": "80b487350ffebe8521132b721e5110f189e84d7716822ac1d784d072d6ebfaec",
+      "config": "559fcbe9928aa353f1dc654bfddd4b1a6742481947148c1c22cb148b0742c0c6",
+      "requests": [
+        {
+          "definitions_sha256": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+          "model": "fixture-no-match",
+          "names": [],
+          "nested_patch_mentioned": false,
+          "outputs": []
+        }
+      ]
+    },
+    {
+      "case": "dynamic",
+      "catalog": "80b487350ffebe8521132b721e5110f189e84d7716822ac1d784d072d6ebfaec",
+      "config": "412f69ddc98f51beb28e277c8327bf02426aee0b5a62c622044491dfe99af037",
+      "rejected": true,
+      "requests": []
+    },
+    {
+      "case": "mcp_off",
+      "catalog": "80b487350ffebe8521132b721e5110f189e84d7716822ac1d784d072d6ebfaec",
+      "config": "b85e636c92c90faa24003a39092e9c47bd9c536cd4cc6a967487fa597c36c81b",
+      "requests": [
+        {
+          "definitions_sha256": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+          "model": "gpt-5.6-luna",
+          "names": [],
+          "nested_patch_mentioned": false,
+          "outputs": []
+        }
+      ]
+    },
+    {
+      "case": "file_change",
+      "catalog": "80b487350ffebe8521132b721e5110f189e84d7716822ac1d784d072d6ebfaec",
+      "config": "ddacf3ffbb2043e9a6b097a006112aa8177ff866fdc41c62b14747b8a099e9ec",
+      "requests": [
+        {
+          "definitions_sha256": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+          "model": "gpt-5.6-luna",
+          "names": [],
+          "nested_patch_mentioned": false,
+          "outputs": []
+        }
+      ]
+    },
+    {
+      "case": "resume",
+      "catalog": "80b487350ffebe8521132b721e5110f189e84d7716822ac1d784d072d6ebfaec",
+      "config": "7c229b311ffe7a1f5f55fd10dd5961e9971099b160e2ff51636733f43de0b23c",
+      "requests": [
+        {
+          "definitions_sha256": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+          "model": "gpt-5.6-luna",
+          "names": [],
+          "nested_patch_mentioned": false,
+          "outputs": []
+        }
+      ],
+      "resumed": true
+    }
+  ]
+}
