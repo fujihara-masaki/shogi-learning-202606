@@ -1,6 +1,6 @@
 # L2b-1g　公式根拠と固定依存
 
-[主文書](opening-seed-loop-l2b1g-api-feasibility.md) ／ [費用試算](opening-seed-loop-l2b1g-api-cost-estimate.md)　調査日 2026-12-14 UTC。以下は公開仕様・公式コードの静的確認。アカウントの実効値は含まない。
+[主文書](opening-seed-loop-l2b1g-api-feasibility.md) ／ [費用試算](opening-seed-loop-l2b1g-api-cost-estimate.md)　調査日 2026-12-14 UTC。S・K・C・J・MS と下記の補助資料は Codex による静的確認。H は依頼者から共有された ChatGPT 側の公開資料確認結果。実アカウント・project の実効値は全て未確認。
 
 ## 公開 API の仕様
 
@@ -37,20 +37,40 @@
 - J　[公式 Agents JS の圧縮用定数](https://github.com/openai/openai-agents-js/blob/57aa3a0e07d01d1e24905d566e55f39543ca6e27/packages/agents-core/src/sandbox/capabilities/compaction.ts#L60-L81) と [モデルの対応](https://github.com/openai/openai-agents-js/blob/57aa3a0e07d01d1e24905d566e55f39543ca6e27/packages/agents-core/src/sandbox/capabilities/compaction.ts#L145-L199)。API の保証値には使わない。
 - MS　[Microsoft CredReadW](https://github.com/MicrosoftDocs/sdk-api/blob/656e9656bfaef34dd29cd7ee9e1146aec17e924c/sdk-api-src/content/wincred/nf-wincred-credreadw.md#L59-L95)。現在の token のログオンセッションと資格情報の関係。
 
-## 現行ページで再確認する項目
+## 追加照合した固定資料
 
-調査環境から developers.openai.com の価格ページと help.openai.com のプロジェクト記事への接続は 403。両サイトで次のページ本文は当日未照合。下記は照合先であり、上の固定資料で確認できない事項を補う証拠には数えない。
+2026-12-14 に Codex が S の YAML・JSON と C1 の simulation.py を再取得し、上記 3 digest と一致。K の型・送信・認証経路、J の定数も同じ commit で再照合した。固定資料から言える範囲は次の通り。
 
-|照合先|再確認内容|
+|参照|今回の確認点|
 |---|---|
-|[Create](https://developers.openai.com/api/reference/resources/responses/methods/create)・[Structured Outputs](https://developers.openai.com/api/docs/guides/structured-outputs)・[Background](https://developers.openai.com/api/docs/guides/background)・[Cancel](https://developers.openai.com/api/reference/resources/responses/methods/cancel)|対象 snapshot での同時指定、schema 数量制限、ID 喪失、保存期間と取消条件|
-|[Models](https://developers.openai.com/api/docs/models)・[廃止予定](https://developers.openai.com/api/docs/deprecations)・[Pricing](https://developers.openai.com/api/docs/pricing)・[Reasoning](https://developers.openai.com/api/docs/guides/reasoning)|各モデルのリンクは費用表に記載。現行料率、地域、長文、上限、資格、出力、effort|
-|[Projects](https://help.openai.com/en/articles/9186755-managing-projects-in-the-api-platform)・[請求](https://help.openai.com/en/articles/9039756-managing-billing-for-chatgpt-and-the-api-platform)・[Hosted tool permissions](https://developers.openai.com/api/reference/resources/admin/subresources/organization/subresources/projects/subresources/hosted_tool_permissions/methods/update)|管理 role、権限の伝播・失効と禁止範囲、請求主体|
-|[Spend limits](https://developers.openai.com/api/docs/guides/spend-limits)・[Costs](https://developers.openai.com/api/reference/resources/admin/subresources/organization/subresources/usage/methods/costs)・[Data controls](https://developers.openai.com/api/docs/guides/your-data)・[Prompt caching](https://developers.openai.com/api/docs/guides/prompt-caching)|請求差と締め、保存例外、利用目的、ZDR、モデル別 cache 課金と保持|
+|S4・K3　[Responses からの参照](https://github.com/openai/openai-openapi/blob/f74d8bb259ed286efbe570540c2d7afbf6eff4d0/openapi.yaml#L76573-L76599)・[共有列挙](https://github.com/openai/openai-openapi/blob/f74d8bb259ed286efbe570540c2d7afbf6eff4d0/openapi.yaml#L60886-L60910)・[Python 型](https://github.com/openai/openai-python/blob/249599d8c6a48288735a5815cbabbd52c03f13de/src/openai/types/shared/chat_model.py#L7-L25)|ModelIdsResponses → ModelIdsShared に `gpt-6-luna`、`gpt-6.1-terra`、`gpt-6.2-sol`、`gpt-6.3-astra`。両固定版の共有列挙では 4 ID の日付版・停止注記を確認できず。nano とその日付版は [S4 の停止注記](https://github.com/openai/openai-openapi/blob/f74d8bb259ed286efbe570540c2d7afbf6eff4d0/openapi.yaml#L60985-L61002) と K3 ともに 2027-04-01|
+|S1・S3・S6　[Astra の作成例](https://github.com/openai/openai-openapi/blob/f74d8bb259ed286efbe570540c2d7afbf6eff4d0/openapi.yaml#L23131-L23167)・[取消応答例](https://github.com/openai/openai-openapi/blob/f74d8bb259ed286efbe570540c2d7afbf6eff4d0/openapi.yaml#L23542-L23557)・[model_permissions 例](https://github.com/openai/openai-openapi/blob/f74d8bb259ed286efbe570540c2d7afbf6eff4d0/openapi.yaml#L62626-L62660)|Astra で reasoning.effort=high の例、別に background=true で cancelled の例。allow_list の例は Astra と Sol。各例を結合して同時利用可能とは判定しない|
+|S1・S3・K1　[作成時の入れ子](https://github.com/openai/openai-openapi/blob/f74d8bb259ed286efbe570540c2d7afbf6eff4d0/openapi.yaml#L51914-L51940)・[枠の定義](https://github.com/openai/openai-openapi/blob/f74d8bb259ed286efbe570540c2d7afbf6eff4d0/openapi.yaml#L92286-L92304)・[Python 型](https://github.com/openai/openai-python/blob/249599d8c6a48288735a5815cbabbd52c03f13de/src/openai/types/responses/response_create_params.py#L380-L399)|`background_options.completion_window` の既定は `soonest`。割引枠 2h / 8h は Background・標準・非 stream を要求。S5 の標準 tier は `default`。優先制御用 continuation_id は復旧キーにしない|
+|S9　[cache の対応範囲](https://github.com/openai/openai-openapi/blob/f74d8bb259ed286efbe570540c2d7afbf6eff4d0/openapi.yaml#L92370-L92413)|prompt_cache_options は gpt-5.6 以降。ttl は最低寿命、mode は暗黙の breakpoint を制御。アカウントの保持例外、モデル別の請求額までは分からない|
+
+**G（補助資料）**　公式 openai/codex の commit `af745241256fd0964b6301e010da742e425f7a45` に同梱の [移行資料](https://github.com/openai/codex/blob/af745241256fd0964b6301e010da742e425f7a45/codex-rs/skills/src/assets/samples/openai-docs/references/upgrading-to-gpt-6-astra.md#L170-L211) は Luna と Responses、GPT-6 系一般の Structured Outputs・cache、Luna の reasoning の none に言及。[選定用の補足](https://github.com/openai/codex/blob/af745241256fd0964b6301e010da742e425f7a45/codex-rs/skills/src/assets/samples/openai-docs/references/latest-model.md#L1-L16) は 6.2 Sol の Responses 対応を記すが、現行性を保証しないと明記。旧 Astra・Sol の仕様や CLI 設定値を別版の API 上限に転用しない。G は比較の手掛かりに限り、固定依存には追加しない。
+
+## 公開ページの照合範囲
+
+**H1〜H7 は ChatGPT 側が 2026-12-14 に確認したという依頼者の報告の要約。** 同日 Codex から下記の developers.openai.com、help.openai.com の計 27 URL へ公開ページの取得を試みたが、再試行を含め CONNECT 時に 403。原典本文・更新日・ページの存在・SHA-256 は独自確認できていない。固定資料との一致と報告だけで補った部分を分ける。
+
+|記号・確認先|報告された内容と境界|
+|---|---|
+|H1　[モデル一覧](https://developers.openai.com/api/docs/models)・[選定ガイド](https://developers.openai.com/api/docs/guides/model-selection)・[料金](https://developers.openai.com/api/docs/pricing)・[リリースノート](https://help.openai.com/en/articles/9624314-model-release-notes)・[changelog](https://developers.openai.com/api/docs/changelog)|2026-12-11 API 提供開始の GPT-6.3 Astra が確認時の最新フラッグシップ。GPT-6 系 4 ID と mini・5.4 の通常入力・cached 入力・出力は[費用表](opening-seed-loop-l2b1g-api-cost-estimate.md)に記載。S4・K3 で 4 ID を照合。公開開始日・最新性・GPT-6 の料金は報告に依拠|
+|H2　[5.4 mini](https://developers.openai.com/api/docs/models/gpt-5.4-mini)・[5.4](https://developers.openai.com/api/docs/models/gpt-5.4)|両 snapshot・context・最大出力・effort、mini の Responses と Structured Outputs、地域別処理 +10%、5.4 の入力 272K 超の追加課金条件を主文書 §4 と費用表に反映。標準単価は C1 と一致|
+|H3　[Background](https://developers.openai.com/api/docs/guides/background)・[Cancel](https://developers.openai.com/api/reference/resources/responses/methods/cancel)|既知 ID で取得、Background の取消、queued / in_progress の監視は S3 と整合。同じ response の cancel の冪等性は報告に依拠。create 再送や ID 喪失時の復旧保証は導けない|
+|H4　[Spend limits](https://developers.openai.com/api/docs/guides/spend-limits)・[Projects](https://help.openai.com/en/articles/9186755-managing-projects-in-the-api-platform)|組織・project・API key の hard limit と通知の区別は S7・S8 と整合。強制後の対象要求は 429。遅延による超過があり得る。S7 の設定項目だけから 429 の原因は特定できない|
+|H5　[Your data](https://developers.openai.com/api/docs/guides/your-data)|明示同意なしの学習利用なし、abuse monitoring logs は原則最大 30 日、store=true は原則少なくとも 30 日（S9 と整合）、Background 既定枠での一時保存。例外、ZDR、Modified Abuse Monitoring、各枠の保持条件は別途照合|
+|H6　[Python Responses](https://developers.openai.com/api/reference/python/resources/responses)・[Hosted tool permissions](https://developers.openai.com/api/reference/resources/admin/subresources/organization/subresources/projects/subresources/hosted_tool_permissions/methods/update)|S2 の none と S6 の 5 項目に一致。全内部処理の禁止や実 project の強制を証明しない|
+|H7　[Request ID](https://developers.openai.com/api/reference/overview)|X-Client-Request-Id は通信異常時のサポートによる受理調査の手掛かり。S3・K3 からも重複排除・response ID 逆引き・終端保証は得られない|
+
+**追加の照合先（H の確認報告なし）**　[Luna](https://developers.openai.com/api/docs/models/gpt-6-luna)・[Terra](https://developers.openai.com/api/docs/models/gpt-6.1-terra)・[Sol](https://developers.openai.com/api/docs/models/gpt-6.2-sol)・[Astra](https://developers.openai.com/api/docs/models/gpt-6.3-astra)・[nano](https://developers.openai.com/api/docs/models/gpt-5.4-nano)・[廃止表](https://developers.openai.com/api/docs/deprecations) は固定版の有無、個別機能、停止日、nano の最新価格を確認するための候補 URL。[Create](https://developers.openai.com/api/reference/resources/responses/methods/create)・[Structured Outputs](https://developers.openai.com/api/docs/guides/structured-outputs)・[Reasoning](https://developers.openai.com/api/docs/guides/reasoning)・[Prompt caching](https://developers.openai.com/api/docs/guides/prompt-caching) は同時指定、数量制限、effort、保持・加算、[請求](https://help.openai.com/en/articles/9039756-managing-billing-for-chatgpt-and-the-api-platform)・[Costs](https://developers.openai.com/api/reference/resources/admin/subresources/organization/subresources/usage/methods/costs) は請求主体と精算条件の照合先。いずれも未取得。
+
+**実環境**　提供資格・地域・実効 tier、モデルと権限・scope、保持・共有 opt-in、上限・請求・反映時間、同時指定の受理・取消・復旧は実アカウントで照会していない。承認、mock、実機で必要な証拠を[主文書](opening-seed-loop-l2b1g-api-feasibility.md) §13〜16 に分離した。
 
 ## リポジトリの固定証拠
 
-#78 の base は `claude/clever-hopper-bphezm` @ `49e45f45bd03bb958cfef1088f1fa44b67c15cdd`。以下の head は `codex/` 配下。#79 からは直前行の ref / SHA が base。開始時と提出直前の照合対象は双方の ref と SHA、同一 repo、open、draft=true、merged=false、auto_merge=null、各 base→head の `git merge-base --is-ancestor`。新規 PR の base は E。
+#78 の base は `claude/clever-hopper-bphezm` @ `49e45f45bd03bb958cfef1088f1fa44b67c15cdd`。以下の head は `codex/` 配下。#79 からは直前行の ref / SHA が base。開始時と提出直前の照合対象は双方の ref と SHA、同一 repo、open、draft=true、merged=false、auto_merge=null、各 base→head の `git merge-base --is-ancestor`。#86 の固定 base は E、追加照合の開始 head は `697a456cb9811a342b24e90a97dd280da7e69f8c`。
 
 |PR|head ref|head SHA|
 |---|---|---|
