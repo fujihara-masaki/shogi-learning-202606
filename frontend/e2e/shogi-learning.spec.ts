@@ -1505,13 +1505,13 @@ test("Yokofudori 3c bishop bundled line replays the complete cited sequence", as
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth)).toBe(true);
 });
 
-test("Yokofudori 2c pawn bundled line replays the complete cited sequence", async ({ page }, testInfo) => {
+test("Yokofudori 2c pawn preserves the existing branches and extends the main line to ply 17", async ({ page }, testInfo) => {
   test.setTimeout(60_000);
   await page.goto("/openings");
   await showOpeningTypeLines(page, "横歩取り△2三歩");
   const card = openingLineByExactTitle(page, "横歩取り△2三歩");
   await expect(card).toHaveCount(1);
-  await expect(card).toContainText("16手");
+  await expect(card).toContainText("17手");
   await card.getByRole("link", { name: "学習する", exact: true }).click();
 
   const next = page.getByRole("button", { name: "本線を一手進む", exact: true });
@@ -1536,6 +1536,13 @@ test("Yokofudori 2c pawn bundled line replays the complete cited sequence", asyn
     await expect(board.getByTestId("turn-indicator")).toHaveText("手番: ▲先手");
   };
   const expectPly16 = async () => {
+    await expect(history).toHaveCount(16);
+    await expect(history.last()).toHaveText("(B*2e)");
+    await expect(next).toBeEnabled();
+    await expect(toEnd).toBeEnabled();
+    await expect(feedback).not.toContainText("この定跡手順を完了しました");
+    await expect(branches.locator(".branch-card")).toHaveCount(2);
+    await expect(page.getByTestId("opening-current-move")).toContainText("3d3b+");
     await expect(board.locator('[data-square="25"]')).toHaveAccessibleName(/2五.*後手の角/);
     await expect(board.locator('[data-square="34"]')).toHaveAccessibleName(/3四.*先手の飛/);
     await expect(board.locator('[data-square="88"]')).toHaveAccessibleName(/8八.*先手の銀/);
@@ -1547,6 +1554,15 @@ test("Yokofudori 2c pawn bundled line replays the complete cited sequence", asyn
     await expect(senteHand.getByRole("button", { name: "先手の持ち駒 歩 2枚", exact: true })).toHaveCount(1);
     await expect(goteHand).toHaveText("なし");
     await expect(board.getByTestId("turn-indicator")).toHaveText("手番: ▲先手");
+  };
+
+  const expectMainEnd = async () => {
+    await expect(history).toHaveCount(17);
+    await expect(history.last()).toHaveText("(3d3b+)");
+    await expect(board.locator('[data-square="32"]')).toHaveAccessibleName(/3二.*先手の龍/);
+    await expect(next).toBeDisabled();
+    await expect(toEnd).toBeDisabled();
+    await expect(feedback).toContainText("この定跡手順を完了しました");
   };
 
   for (let ply = 1; ply <= 12; ply += 1) await next.click();
@@ -1606,7 +1622,7 @@ test("Yokofudori 2c pawn bundled line replays the complete cited sequence", asyn
       await expect(leafJump).toHaveAttribute("aria-current", "step");
       await expect(parentJump.locator(".variation-state-label")).toContainText("通過");
       await expect(disclosure.locator('[aria-current="step"]')).toHaveCount(1);
-      await expect(disclosure.locator("summary")).toContainText(`2分岐・現在13手・${label}`);
+      await expect(disclosure.locator("summary")).toContainText(`3分岐・現在13手・${label}`);
       await expect(source).toContainText("13手目▲2八飛／▲2六飛は各13手目で終端");
       await expect(source).toContainText("14手目以降の具体的手順がなく");
       await expect(source.getByRole("link")).toHaveAttribute("href", /oldid=92929426/);
@@ -1637,17 +1653,14 @@ test("Yokofudori 2c pawn bundled line replays the complete cited sequence", asyn
     await expect(board.locator('[data-square="22"]')).toHaveAccessibleName(/後手の角/);
     await expect(toEnd).toBeEnabled();
     await toEnd.click();
-    await expect(history).toHaveCount(16);
+    await expectMainEnd();
+    await back.click();
     await expectPly16();
     await parentJump.click();
     await expectThreeChoices();
   }
 
   for (let ply = 13; ply <= 16; ply += 1) await next.click();
-  await expect(history).toHaveCount(16);
-  await expect(history.last()).toHaveText("(B*2e)");
-  await expect(next).toBeDisabled();
-  await expect(feedback).toContainText("この定跡手順を完了しました");
   await expectPly16();
 
   // Undoing and replaying the bishop drop restores then consumes Gote's bishop.
@@ -1679,11 +1692,11 @@ test("Yokofudori 2c pawn bundled line replays the complete cited sequence", asyn
       await expect(feedback).toContainText("12手目");
     } else {
       await expectPly16();
-      await expect(next).toBeDisabled();
-      await expect(feedback).toContainText("この定跡手順を完了しました");
     }
   };
 
+  await next.click();
+  await expectMainEnd();
   // Jump backwards and forwards from an already reached leaf and verify all UI state.
   await jumpTo(12, "P*2c");
   await jumpTo(16, "B*2e");
@@ -1734,7 +1747,7 @@ test("Yokofudori 2c pawn bundled line replays the complete cited sequence", asyn
     await expect(board.getByTestId("turn-indicator")).toHaveText("手番: △後手");
     await expect(senteHand.getByRole("button", { name: "先手の持ち駒 歩 2枚", exact: true })).toHaveCount(1);
     await expect(goteHand).toHaveText("なし");
-    await expect(disclosure.locator("summary")).toContainText(`2分岐・現在${ply}手`);
+    await expect(disclosure.locator("summary")).toContainText(`3分岐・現在${ply}手`);
     await expect(disclosure.locator('[aria-current="step"]')).toHaveCount(1);
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth)).toBe(true);
   };
@@ -1755,7 +1768,7 @@ test("Yokofudori 2c pawn bundled line replays the complete cited sequence", asyn
   const branchJump = (ply: number, usi: string) => disclosure.getByRole("button", {
     name: `${ply}手目 ${usi}、USI ${usi}、△2三歩基本手順 → △4五角の変化、経路 ${branchPath(ply)}、ここへ移動`, exact: true,
   });
-  await expect(disclosure.locator(".opening-variation-jump")).toHaveCount(26);
+  await expect(disclosure.locator(".opening-variation-jump")).toHaveCount(28);
   await expect(branchJump(23, "1e4h")).toHaveAttribute("aria-current", "step");
   await expect(branchJump(21, "3g3f").locator(".variation-state-label")).toContainText("通過");
   await branchJump(21, "3g3f").click();
@@ -1773,25 +1786,169 @@ test("Yokofudori 2c pawn bundled line replays the complete cited sequence", asyn
   await expect(source).toContainText("追加の△4五角変化は23手目▲4八角まで");
   await expect(source).toContainText("記事全体・小節全体・E2全体の網羅や完了を意味しない");
   await expect(source).toContainText("CC BY-SA 4.0");
-  await expect(source).toContainText("取得日: 2026-11-03");
+  await expect(source).toContainText("取得日: 2026-12-17");
   await expect(source).toContainText("カバレッジ: 短い手順のみ");
   await expect(source.getByRole("link")).toHaveAttribute("href", /oldid=92929426/);
   await disclosure.getByRole("button", {
     name: `この分岐点の本線へ切り替える、第16手の分岐点 △2三歩基本手順、経路 ${Array(15).fill("1").join("-")}`, exact: true,
   }).click();
-  await expect(history).toHaveCount(16);
-  await expect(history.last()).toHaveText("(B*2e)");
+  // Switching the bishop branch selects only ply 16. The next step promotes the rook.
   await expectPly16();
-  await expect(next).toBeDisabled();
-  await expect(feedback).toContainText("この定跡手順を完了しました");
   await expect(disclosure.getByRole("button", {
     name: `16手目 B*2e、USI B*2e、△2三歩基本手順 → △2三歩基本手順、経路 ${Array(16).fill("1").join("-")}、ここへ移動`, exact: true,
   })).toHaveAttribute("aria-current", "step");
   await page.screenshot({ path: testInfo.outputPath("main16-restored-360.png"), fullPage: true });
+  await next.click();
+  await expectMainEnd();
 
   await page.getByRole("button", { name: "最初に戻る", exact: true }).click();
   await expect(history).toHaveCount(0);
   await expect(board.getByTestId("turn-indicator")).toHaveText("手番: ▲先手");
   await page.setViewportSize({ width: 360, height: 800 });
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth)).toBe(true);
+});
+
+test("Yokofudori 2c pawn accepts two keyboard choices after B*2e and stops at ply 17", async ({ page }, testInfo) => {
+  await page.setViewportSize({ width: 360, height: 800 });
+  await page.goto("/openings");
+  await showOpeningTypeLines(page, "横歩取り△2三歩");
+  await openingLineByExactTitle(page, "横歩取り△2三歩").getByRole("link", { name: "学習する", exact: true }).click();
+
+  const board = page.getByTestId("shogi-board");
+  const square = (at: string) => board.locator(`[data-square="${at}"]`);
+  const hand = board.getByRole("group", { name: "先手の持ち駒", exact: true });
+  const branches = page.getByTestId("opening-branches");
+  const tree = page.getByTestId("opening-variation-disclosure");
+  const source = page.getByTestId("opening-source");
+  const feedback = page.getByTestId("opening-feedback");
+  const current = page.getByTestId("opening-current-move");
+  const history = page.locator(".move-history .move-usi");
+  const next = page.getByRole("button", { name: "本線を一手進む", exact: true });
+  const back = page.getByRole("button", { name: "一手戻る", exact: true });
+  const toEnd = page.getByRole("button", { name: "ここから本線を最後まで再生", exact: true });
+  const returnToBranch = page.getByRole("button", { name: "直前の分岐点へ戻る", exact: true });
+  const dialog = board.getByRole("dialog", { name: "成り選択" });
+  const parent = Array(16).fill("1").join("-");
+  const breadcrumb = "△2三歩基本手順 → △2三歩基本手順";
+  const choices = [
+    { usi: "3d3b+", label: "▲3二飛成の変化", order: 1, role: "本線" },
+    { usi: "3d3f", label: "▲3六飛の変化", order: 2, role: "変化" },
+  ] as const;
+  type Choice = typeof choices[number];
+  const card = ({ role, usi }: Choice) => branches.getByRole("button", { name: `${role} ${usi}、この変化を見る`, exact: true });
+  const jump = ({ usi, label, order }: Choice) => tree.getByRole("button", {
+    name: `17手目 ${usi}、USI ${usi}、${breadcrumb} → ${label}、経路 ${parent}-${order}、ここへ移動`, exact: true,
+  });
+  const expectFits = async () => {
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth)).toBe(true);
+  };
+  const expectParent = async () => {
+    await expect(history).toHaveCount(16);
+    await expect(history.last()).toHaveText("(B*2e)");
+    await expect(square("34")).toHaveAccessibleName(/3四.*先手の飛/);
+    await expect(square("32")).toHaveAccessibleName(/3二.*後手の金/);
+    await expect(square("36")).toHaveAccessibleName(/3六.*空きマス/);
+    await expect(board.getByTestId("turn-indicator")).toHaveText("手番: ▲先手");
+    await expect(branches.locator(".branch-card")).toHaveCount(2);
+    for (const choice of choices) await expect(card(choice)).toBeEnabled();
+    await expect(current).toContainText("3d3b+");
+    await expect(next).toBeEnabled();
+    await expect(toEnd).toBeEnabled();
+    await expectFits();
+  };
+  const expectLeaf = async (choice: Choice) => {
+    const promoted = choice.usi === "3d3b+";
+    await expect(history).toHaveCount(17);
+    await expect(history.last()).toHaveText(`(${choice.usi})`);
+    await expect(square("34")).toHaveAccessibleName(/3四.*空きマス/);
+    await expect(square("32")).toHaveAccessibleName(promoted ? /3二.*先手の龍/ : /3二.*後手の金/);
+    await expect(square("36")).toHaveAccessibleName(promoted ? /3六.*空きマス/ : /3六.*先手の飛/);
+    await expect(hand.getByRole("button", { name: "先手の持ち駒 金 1枚" })).toHaveCount(promoted ? 1 : 0);
+    await expect(hand.getByRole("button", { name: "先手の持ち駒 角 1枚" })).toHaveCount(1);
+    await expect(hand.getByRole("button", { name: "先手の持ち駒 歩 2枚" })).toHaveCount(1);
+    await expect(board.getByRole("group", { name: "後手の持ち駒" })).toHaveText("なし");
+    await expect(board.getByTestId("turn-indicator")).toHaveText("手番: △後手");
+    await expect(jump(choice)).toHaveAttribute("aria-current", "step");
+    await expect(tree.locator('[aria-current="step"]')).toHaveCount(1);
+    await expect(tree.locator("summary")).toContainText(`3分岐・現在17手・${breadcrumb} → ${choice.label}`);
+    await expect(branches.locator(".branch-card")).toHaveCount(0);
+    await expect(current.locator(".move-usi")).toHaveCount(0);
+    await expect(next).toBeDisabled();
+    await expect(toEnd).toBeDisabled();
+    await expect(feedback).toContainText("この定跡手順を完了しました");
+    await expect(source).toContainText("両方とも17手目までの部分収録");
+    await expect(source).toContainText("この2経路の18手目以降は未収録");
+    await expect(source).toContainText("ライセンス: CC BY-SA 4.0");
+    await expect(source.getByRole("link")).toHaveAttribute("href", /oldid=92929426/);
+    await expectFits();
+  };
+
+  await toEnd.click();
+  await tree.locator("summary").click();
+  await expectLeaf(choices[0]);
+  await back.click();
+  await expectParent();
+  await branches.screenshot({ path: testInfo.outputPath("ply16-choices-360.png") });
+
+  // The roving focus starts at 5五. Navigate to 3四, then to 3二 with the keyboard.
+  const press = async (...keys: string[]) => {
+    for (const key of keys) await page.keyboard.press(key);
+  };
+  const askPromotion = async () => {
+    await expect(square("34")).toBeFocused();
+    await press("Enter", "ArrowUp", "ArrowUp");
+    await expect(square("32")).toBeFocused();
+    await press("Enter");
+    await expect(dialog.getByRole("button", { name: "成る", exact: true })).toBeFocused();
+  };
+  await square("55").focus();
+  await press("ArrowRight", "ArrowRight", "ArrowUp");
+  await askPromotion();
+  await page.screenshot({ path: testInfo.outputPath("ply17-promotion-360.png") });
+  await press("Escape");
+  await expect(dialog).toHaveCount(0);
+  await expect(square("32")).toBeFocused();
+  await expectParent();
+  await press("ArrowDown", "ArrowDown");
+  await askPromotion();
+  await press("Tab");
+  await expect(dialog.getByRole("button", { name: "成らず" })).toBeFocused();
+  await press("Enter");
+  await expect(feedback).toContainText("不正解");
+  await expect(square("32")).toBeFocused();
+  await expectParent();
+  await press("ArrowDown", "ArrowDown");
+  await askPromotion();
+  await press("Enter");
+  await expectLeaf(choices[0]);
+  await back.click();
+  await expectParent();
+  await square("32").focus();
+  await press("ArrowDown", "ArrowDown", "Enter", "ArrowDown", "ArrowDown");
+  await expect(square("36")).toBeFocused();
+  await press("Enter");
+  await expect(dialog).toHaveCount(0);
+  await expectLeaf(choices[1]);
+
+  for (const choice of choices) {
+    await returnToBranch.click();
+    await expectParent();
+    await card(choice).focus();
+    await expect(card(choice)).toBeFocused();
+    await press("Enter");
+    await expectLeaf(choice);
+    // Preserve both completion messages for review without specifying their disputed wording.
+    const prefix = `ply17-${choice.order}`;
+    await page.screenshot({ path: testInfo.outputPath(`${prefix}-full-360.png`), fullPage: true });
+    await feedback.screenshot({ path: testInfo.outputPath(`${prefix}-feedback.png`) });
+    await current.screenshot({ path: testInfo.outputPath(`${prefix}-current.png`) });
+    await back.click();
+    await expectParent();
+    await jump(choice).click();
+    await expectLeaf(choice);
+  }
+  await tree.getByRole("button", {
+    name: `この分岐点の本線へ切り替える、第17手の分岐点 ${breadcrumb}、経路 ${parent}`, exact: true,
+  }).click();
+  await expectLeaf(choices[0]);
 });
