@@ -2,8 +2,8 @@
   "artifact_version": 1,
   "review": {
     "review_status": "reviewed",
-    "reviewed_by": "ChatGPT (external source reviews 2026-10-04, 2026-11-02); Codex (2026-10-06 HTTPS verification; 2026-11-03 HTTPS/Web source review, structured extraction and legality verification)",
-    "reviewed_on": "2026-11-03",
+    "reviewed_by": "依頼者（原文調査結果・修正案の受入承認）／Codex（固定版保存HTMLの照合、python-shogi・tsshogiによる全28ノードの再生）",
+    "reviewed_on": "2026-12-18",
     "legality_checks": {
       "backend_python_shogi": "passed",
       "frontend_tsshogi": "passed"
@@ -18,21 +18,23 @@
       "source": {
         "url": "https://ja.wikipedia.org/w/index.php?title=%E6%A8%AA%E6%AD%A9%E5%8F%96%E3%82%8A2%E4%B8%89%E6%AD%A9&oldid=92929426",
         "title": "Wikipedia 横歩取り2三歩",
-        "section": "戦法の概要／導入～△2三歩からの展開（図1-Bへ至る基本16手、△4五角の明示変化23手目まで、13手目▲2八飛／▲2六飛）"
+        "section": "戦法の概要／導入、△2三歩からの展開（図1-Bへ至る基本16手、13手目▲2八飛／▲2六飛、△4五角変化の23手目まで）、▲3二飛成の変化・▲3六飛の変化（各冒頭）"
       },
       "license": "CC BY-SA 4.0",
-      "retrieved_date": "2026-11-03",
+      "retrieved_date": "2026-12-17",
       "revision": 92929426,
       "provenance": "A",
-      "coverage_status": "complete_for_cited_sequence",
+      "coverage_status": "partial_explicit_sequence",
       "initial_sfen": "lnsgkgsnl/1r5b1/ppppppppp/9/9/9/PPPPPPPPP/1B5R1/LNSGKGSNL b - 1",
       "coverage": {
-        "covered_through_ply": 16,
-        "covered_through_move": "B*2e",
-        "omitted_after": null
+        "covered_through_ply": 17,
+        "covered_through_move": "3d3b+",
+        "omitted_after": {
+          "usi": "3a3b"
+        }
       },
-      "source_note": "履歴: 2026-10-04の外部ChatGPTレビューは固定版revision 92929426の2022年12月16日16:51 UTCの版表示・本文・末尾のoldidを確認した。Codexも2026-10-06に同じ固定版をHTTPS GETで取得（curl終了0、HTTP 200、最終URLのoldidと本文・版IDが一致）し、本文との対応、旧24nodeのpython-shogi／tsshogiによる合法性とSFENを検証した。今回: 2026-11-02の外部ChatGPTレビューで「戦法の概要 > △2三歩からの展開」冒頭の12手目△2三歩後の▲2八飛／▲2六飛を確認した。2026-11-03にCodexの最初の端末HTTPS GETはsandbox内のプロキシ接続失敗（curl終了7、HTTP 000、本文未取得）。Web閲覧ツールで固定版本文・版表示・末尾oldidを確認した後、ネットワーク利用可能な実行で端末HTTPS GETも再取得に成功（curl終了0、HTTP 200、164910 bytes）。本文・wgRevisionId=92929426・2022年12月16日16:51 UTCの版表示・末尾oldid=92929426の一致を確認した。既定本線は引用対象の基本16手をすべて収録し、追加の△4五角変化は23手目▲4八角までを保持する。今回の13手目▲2八飛／▲2六飛は各13手目で終端。当該箇所には14手目以降の具体的手順がなく、相掛かりへ進むという説明から後続を補間しない。本線16手目後の17手目▲3二飛成／▲3六飛と後続等は対象外。このPRの引用対象は完了したが、記事全体・小節全体・E2全体の網羅や完了を意味しない。",
-      "evidence_note": "「戦法の概要 > 導入」の1～12手と「△2三歩からの展開」冒頭の13～16手（図1-Bまで）を既定本線として保持。同節第2段落の16手目△4五角から21手目▲3六歩（図1-C相当）、括弧内の△1四歩～23手目▲4八角も保持する。2026-11-03にCodexが外部レビューとWeb閲覧の固定版本文を解釈し、12手目△2三歩を親とする13手目▲2八飛（2d2h）／▲2六飛（2d2f）をprovenance Aとしてstructured extractionした。親局面と各着手は本文で明示されるが、その後の具体的手順はないため各13手目で終了する。図からの逆算、一般的な相掛かりの知識、別記事の未確認手順、エンジン評価による補間はしない。本線16手目以後と△4五角変化23手目以後は今回の対象外。引用対象の完了と記事・E2全体の完了は区別する。 2026-11-03 Codex: 全26edgeのpython-shogi／tsshogiによる合法性とfrom/to SFEN一致を実行確認した。",
+      "source_note": "引用対象の基本16手をすべて収録し、△2五角の後に▲3二飛成と▲3六飛を追加しました。両方とも17手目までの部分収録です。記事には両方の続きがあり、この2経路の18手目以降は未収録です。アプリの本線は記事の記載順に合わせて▲3二飛成としています。別の経路では、13手目▲2八飛／▲2六飛は各13手目で終端です。該当箇所に14手目以降の具体的手順がなく、その先の指し手は補っていません。追加の△4五角変化は23手目▲4八角まで収録しています。この収録範囲は記事全体・小節全体・E2全体の網羅や完了を意味しないものです。",
+      "evidence_note": "従来の26ノードについては、PR-E2f〜E2hの記録を保持する。2026-10-04の外部ChatGPTレビューと2026-10-06のCodexによる固定版取得で、図1-Bに至る基本16手と、15手目後に分かれる△4五角から23手目▲4八角までの変化を照合した。13手目の▲2八飛と▲2六飛は2026-11-02の外部ChatGPTレビューと2026-11-03のCodexによる本文確認に基づく。過去の取得経緯と合法性確認の記録は、PR #77反映後の49e45f45bd03bb958cfef1088f1fa44b67c15cddにある同一ファイルのsource_note、evidence_note、reviewに保存されている。PR-E2iでは、2026-12-17のCodexの調査報告に基づき、同一固定版92929426の「△2三歩からの展開」第1段落にある、図1-B直後の2手を追加。いずれもmain-16の直接の子であり、16手目△4五角の変化とは区別する。本文に主従の指定はなく、▲3二飛成を列挙順による既定再生手とした。「▲3二飛成の変化」で本文が説明を続ける△同銀を本線の未収録手として記録し、別の△同飛も未収録とした。「▲3六飛の変化」の△同角も未収録。新しい2経路の18手目以降を着手ノードに加えない。",
       "nodes": [
         {
           "key": "main-1",
@@ -371,6 +373,32 @@
           "provenance": "A",
           "source_section": "戦法の概要 > △2三歩からの展開（冒頭）",
           "evidence_note": "2026-11-02外部ChatGPTレビューと2026-11-03 CodexのWeb閲覧で固定版revision 92929426の本文・版表示・oldidを確認。12手目△2三歩後の具体的着手▲2六飛（相掛かりへ）は本文に明示される。当該箇所には14手目以降の具体的手順がないため13手目で終端とし、通常の相掛かりという説明から後続を補間しない。"
+        },
+        {
+          "key": "rook-3b-promote-17",
+          "parent_key": "main-16",
+          "usi": "3d3b+",
+          "sort_order": 0,
+          "is_main": true,
+          "variation_group": "▲3二飛成の変化",
+          "from_sfen": "lnsgk1snl/1r4g2/p1pppp1pp/6R2/1p5b1/2P6/PP1PPPP1P/1SG6/LN2KGSNL b B2P 17",
+          "to_sfen": "lnsgk1snl/1r4+R2/p1pppp1pp/9/1p5b1/2P6/PP1PPPP1P/1SG6/LN2KGSNL w BG2P 18",
+          "provenance": "A",
+          "source_section": "戦法の概要 > △2三歩からの展開（第1段落）",
+          "evidence_note": "図1-Bの△2五角直後に▲3二飛成を明記。本文は△3二同銀へ進む。別応手は△3二同飛。"
+        },
+        {
+          "key": "rook-3f-17",
+          "parent_key": "main-16",
+          "usi": "3d3f",
+          "sort_order": 1,
+          "is_main": false,
+          "variation_group": "▲3六飛の変化",
+          "from_sfen": "lnsgk1snl/1r4g2/p1pppp1pp/6R2/1p5b1/2P6/PP1PPPP1P/1SG6/LN2KGSNL b B2P 17",
+          "to_sfen": "lnsgk1snl/1r4g2/p1pppp1pp/9/1p5b1/2P3R2/PP1PPPP1P/1SG6/LN2KGSNL w B2P 18",
+          "provenance": "A",
+          "source_section": "戦法の概要 > △2三歩からの展開（第1段落）",
+          "evidence_note": "図1-Bの△2五角直後に▲3六飛を明記。本文は△3六同角へ進む。"
         }
       ]
     }
