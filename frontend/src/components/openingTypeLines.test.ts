@@ -139,6 +139,30 @@ describe("UI1 一覧の固定応答", () => {
     expect(searchKey("☗Ａ bＣ　☖")).toBe("abc");
     expect(searchKey("四間飛車")).toBe("四間飛車");
   });
+
+  it.each([
+    ["三歩", "横歩取り△2三歩"],
+    ["五角", "横歩取り△4五角"],
+    ["三桂", "横歩取り△3三桂"],
+  ])("筋を省いた「%s」でも戦型名なら全手順、手順名なら該当分だけを残す", (q, name) => {
+    const type = openingType({ name_ja: name, opening_line_count: 2 });
+    const lines = [line(45, type.id, []), line(46, type.id, [])];
+    const byType = resolveStudyLines([type], lines, "", q);
+    expect(byType).toMatchObject([{ type, lines: [{ id: 45 }, { id: 46 }] }]);
+
+    const byLine = resolveStudyLines(
+      [{ ...type, name_ja: "横歩取り" }], [lines[0], { ...lines[1], name }], "attack", q,
+    );
+    expect(byLine).toMatchObject([{ lines: [{ name, href: "/openings/46" }] }]);
+  });
+
+  it("固有名の漢数字を数字に置き換えず、両方のキーで一致しても重複させない", () => {
+    const type = openingType({ name_ja: "四間飛車", opening_line_count: 0 });
+    expect(resolveStudyLines([type], [], "", "四間飛車")).toMatchObject([
+      { lines: [{ id: "fourth-file-rook" }] },
+    ]);
+    expect(resolveStudyLines([type], [], "", "4間飛車")).toEqual([]);
+  });
 });
 
 describe("UI1 URL と一覧復帰", () => {

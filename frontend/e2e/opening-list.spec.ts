@@ -107,6 +107,29 @@ test.describe("A-1 固定一覧", () => {
     await expect(page).toHaveURL(/\/openings\/yagura-foundation$/);
   });
 
+  test("筋を省いた検索で戦型名・手順名から重複なく正しい手順へ進める", async ({ page }) => {
+    const data = await fixture(page);
+    data.types.push(type(9, "手順名で一致する戦型", 2));
+    data.lines.push(line(48, "横歩取り△3三桂", 9), line(49, "別の手順", 9));
+    await page.goto("/openings");
+    for (const [q, title, name, id] of [
+      ["三歩", pawn, "歩の手順", 47],
+      ["五角", "横歩取り△4五角", "角の手順", 42],
+      ["三桂", "手順名で一致する戦型", "横歩取り△3三桂", 48],
+    ] as const) {
+      await search(page).fill(q);
+      await expect(page.getByTestId("opening-type-card-title")).toHaveText([title]);
+      const link = card(page, title).getByRole("link");
+      await expect(link).toHaveAttribute("href", `/openings/${id}`);
+      await expect(link).toContainText(name);
+      await link.click();
+      await expect(page.locator(".opening-study-page h1")).toHaveText(name);
+      await back(page).click();
+      await expect(search(page)).toHaveValue(q);
+      await expect(link).toBeFocused();
+    }
+  });
+
   test("高速な連続入力で URL の更新を待たずに入力した文字を保持する", async ({ page }) => {
     await fixture(page);
     await page.goto("/openings");

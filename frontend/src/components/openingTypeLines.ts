@@ -42,9 +42,12 @@ export function importedLinesForType(type: OpeningType, lines: OpeningSummary[])
 }
 
 export function searchKey(text: string) {
-  return text.normalize("NFKC").toLowerCase().replace(/[\s▲△☗☖▼▽]/gu, "")
-    // 筋に続く段だけを変換する。「四間飛車」などの固有名はそのまま。
-    .replace(/([1-9])([一二三四五六七八九])/gu, (_, file, rank) => file + "〇一二三四五六七八九".indexOf(rank));
+  return text.normalize("NFKC").toLowerCase().replace(/[\s▲△☗☖▼▽]/gu, "");
+}
+
+// 筋に続く段だけを変換する。「四間飛車」などの固有名はそのまま。
+function numericRanks(key: string) {
+  return key.replace(/([1-9])([一二三四五六七八九])/gu, (_, file, rank) => file + "〇一二三四五六七八九".indexOf(rank));
 }
 
 export interface StudyRow {
@@ -71,6 +74,13 @@ export function resolveStudyLines(
   types: OpeningType[], summaries: OpeningSummary[], tag: string, query: string,
 ): StudyRow[] {
   const key = searchKey(query);
+  const numericKey = numericRanks(key);
+  function matchesName(name: string) {
+    const nameKey = searchKey(name);
+    // 「2三歩」に「三歩」と「23歩」のどちらでも部分一致できるようにする。
+    return nameKey.includes(key) || numericRanks(nameKey).includes(numericKey);
+  }
+
   const byId = new Map<number, OpeningSummary>();
   const conflicts = new Set<number>();
   for (const line of summaries) {
@@ -108,8 +118,8 @@ export function resolveStudyLines(
     } else if (!tag && directCount !== type.opening_line_count) {
       rows.push({ type, lines: [], problem: "count" });
     } else {
-      const matchesType = searchKey(type.name_ja).includes(key);
-      const lines = matchesType ? all : all.filter((line) => searchKey(line.name).includes(key));
+      const matchesType = matchesName(type.name_ja);
+      const lines = matchesType ? all : all.filter((line) => matchesName(line.name));
       if (lines.length || (matchesType && !tag)) rows.push({ type, lines });
     }
   }
