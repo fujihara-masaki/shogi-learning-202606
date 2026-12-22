@@ -61,9 +61,24 @@ function openingTypeCardByExactTitle(page: Page, title: string) {
 
 async function showOpeningTypeLines(page: Page, typeName: string) {
   const card = openingTypeCardByExactTitle(page, typeName);
-  await card.getByRole("button", { name: "手順を見る" }).click();
-  await expect(card.getByTestId("opening-type-line-list")).toBeVisible();
+  await expect(card).toBeVisible();
+  const expand = card.getByRole("button", { name: "手順を見る" });
+  if (await expand.count()) {
+    await expand.click();
+    await expect(card.getByTestId("opening-type-line-list")).toBeVisible();
+  } else {
+    await expect(card.getByRole("link")).toHaveCount(1);
+    await expect(card).toContainText("1つの手順を学べます");
+  }
   return card;
+}
+
+async function startOpening(page: Page, typeName: string, title = typeName, ply?: number) {
+  const card = await showOpeningTypeLines(page, typeName);
+  const line = card.locator(openingLineByExactTitle(page, title));
+  await expect(line).toHaveCount(1);
+  if (ply !== undefined) await expect(line).toContainText(`${ply}手`);
+  await line.getByRole("link", { name: title }).click();
 }
 
 async function cleanupE2eProblems(request: APIRequestContext) {
@@ -257,8 +272,7 @@ test("desktop nav separates 定跡学習 and 次の一手 with current-page stat
   await expect(page.getByTestId("opening-line-study-section")).toBeVisible();
 
   // 個別の定跡学習画面(/openings/:id)でも「定跡学習」が現在位置になる
-  await showOpeningTypeLines(page, "棒銀");
-  await openingLineByExactTitle(page, "棒銀").getByRole("link", { name: "学習する" }).click();
+  await startOpening(page, "棒銀");
   await expect(page.getByTestId("opening-study-page")).toBeVisible();
   await expect(openingsLink).toHaveAttribute("aria-current", "page");
   await expect(nextMoveLink).not.toHaveAttribute("aria-current", "page");
@@ -514,7 +528,7 @@ test("major opening types show related playable lines", async ({ page }) => {
   for (const openingName of allPlayableOpenings) {
     const card = openingTypeCardByExactTitle(page, openingName);
     await expect(card).toHaveCount(1);
-    await expect(card.getByRole("button", { name: "手順を見る" })).toBeVisible();
+    await expect(card.getByRole("button", { name: "手順を見る" }).or(card.getByRole("link"))).toHaveCount(1);
     await expect(card).toContainText("つの手順を学べます");
   }
 });
@@ -586,17 +600,21 @@ test("opening type catalog clears only its error after a successful retry", asyn
 
 test("closing type lines clears only the stale type-line error", async ({ page }) => {
   await page.route("**/api/openings/tags", (route) => route.fulfill({ status: 503, json: { detail: "tags unavailable" } }));
+  await page.route("**/api/openings", (route) => route.fulfill({ status: 503, json: { detail: "list unavailable" } }));
   await page.route("**/api/opening-types/*/lines", (route) => route.fulfill({ status: 503, json: { detail: "lines unavailable" } }));
   await page.goto("/openings");
 
   await showOpeningTypeLines(page, "矢倉");
-  const alert = page.getByRole("alert");
+  const card = openingTypeCardByExactTitle(page, "矢倉");
+  const alert = page.getByRole("alert").filter({ hasText: "タグの取得に失敗しました" });
+  await expect(alert).toContainText("学習手順の取得に失敗しました");
+  await expect(card.getByRole("alert")).toContainText("戦型別の手順の取得に失敗しました");
+  await expect(card.getByRole("link", { name: /矢倉の出だし/ })).toBeVisible();
+
+  await card.getByRole("button", { name: "手順を閉じる" }).click();
   await expect(alert).toContainText("タグの取得に失敗しました");
   await expect(alert).toContainText("学習手順の取得に失敗しました");
-
-  await openingTypeCardByExactTitle(page, "矢倉").getByRole("button", { name: "手順を閉じる" }).click();
-  await expect(alert).toContainText("タグの取得に失敗しました");
-  await expect(alert).not.toContainText("学習手順の取得に失敗しました");
+  await expect(card.getByRole("alert")).toHaveCount(0);
 });
 
 test("same-tag refetch failure does not revive an earlier successful result", async ({ page }) => {
@@ -835,8 +853,7 @@ test("time attack applies image appearance without changing its session", async 
 
 test("seeded opening replay controls move forward, backward, reset, and finish", async ({ page }) => {
   await page.goto("/openings");
-  await showOpeningTypeLines(page, "中飛車");
-  await openingLineByExactTitle(page, "中飛車").getByRole("link", { name: "学習する" }).click();
+  await startOpening(page, "中飛車");
   await expect(page.getByTestId("opening-current-move")).toContainText("7g7f");
 
   const replayButtons = page.locator(".opening-replay-controls button");
@@ -862,8 +879,7 @@ test("seeded opening replay controls move forward, backward, reset, and finish",
 test("new Haya Ishida replays all 17 canonical moves with fixed attribution", async ({ page }) => {
   const title = "新・早石田（鈴木流急戦・Wikipedia明示手順）";
   await page.goto("/openings");
-  await showOpeningTypeLines(page, "早石田");
-  await openingLineByExactTitle(page, title).getByRole("link", { name: "学習する" }).click();
+  await startOpening(page, "早石田", title);
   await page.getByRole("button", { name: "ここから本線を最後まで再生" }).click();
   await expect(page.locator(".move-history .move-usi")).toHaveCount(17);
   await expect(page.locator(".move-history .move-usi").last()).toHaveText("(B*5e)");
@@ -883,8 +899,7 @@ test("new Haya Ishida replays all 17 canonical moves with fixed attribution", as
 test("Masuda Ishida replays all 7 canonical moves with fixed attribution", async ({ page }) => {
   const title = "升田式石田流（Wikipedia明示手順）";
   await page.goto("/openings");
-  await showOpeningTypeLines(page, "石田流");
-  await openingLineByExactTitle(page, title).getByRole("link", { name: "学習する" }).click();
+  await startOpening(page, "石田流", title);
   await page.getByRole("button", { name: "ここから本線を最後まで再生" }).click();
   const history = page.locator(".move-history .move-usi");
   await expect(history).toHaveCount(7);
@@ -904,8 +919,7 @@ test("Masuda Ishida replays all 7 canonical moves with fixed attribution", async
 
 test("Yokofudori replays the fixed 15-move canonical line", async ({ page }) => {
   await page.goto("/openings");
-  await showOpeningTypeLines(page, "横歩取り");
-  await openingLineByExactTitle(page, "横歩取り").getByRole("link", { name: "学習する" }).click();
+  await startOpening(page, "横歩取り");
   await page.getByRole("button", { name: "ここから本線を最後まで再生" }).click();
   const history = page.locator(".move-history .move-usi");
   await expect(history).toHaveCount(15);
@@ -1227,8 +1241,7 @@ test.describe("mobile layout (360px)", () => {
 
 test("Haya Ishida exposes all figure 2 branches after move five", async ({ page }) => {
   await page.goto("/openings");
-  await showOpeningTypeLines(page, "早石田");
-  await openingLineByExactTitle(page, "早石田").getByRole("link", { name: "学習する" }).click();
+  await startOpening(page, "早石田");
   let hasReachedBranchPoint = false;
   const reachBranchPoint = async () => {
     if (hasReachedBranchPoint) await page.getByRole("button", { name: "最初に戻る" }).click();
@@ -1273,8 +1286,7 @@ test("Haya Ishida exposes all figure 2 branches after move five", async ({ page 
 
 test("Ai Yokofudori exposes branch-heavy canonical variations", async ({ page }) => {
   await page.goto("/openings");
-  await showOpeningTypeLines(page, "相横歩取り");
-  await openingLineByExactTitle(page, "相横歩取り").getByRole("link", { name: "学習する" }).click();
+  await startOpening(page, "相横歩取り");
   await page.getByRole("button", { name: "ここから本線を最後まで再生" }).click();
   const history = page.locator(".move-history .move-usi");
   await expect(history).toHaveCount(21); await expect(history.last()).toHaveText("(3d7d)");
@@ -1355,11 +1367,7 @@ test("Ai Yokofudori exposes branch-heavy canonical variations", async ({ page })
 
 test("Yokofudori 4e bishop bundled line reaches every reviewed leaf", async ({ page }) => {
   await page.goto("/openings");
-  await showOpeningTypeLines(page, "横歩取り△4五角");
-  await expect(openingLineByExactTitle(page, "横歩取り△4五角")).toHaveCount(1);
-  await openingLineByExactTitle(page, "横歩取り△4五角")
-    .getByRole("link", { name: "学習する", exact: true })
-    .click();
+  await startOpening(page, "横歩取り△4五角");
 
   const reachBranch = async () => {
     const reset = page.getByRole("button", { name: "最初に戻る", exact: true });
@@ -1418,11 +1426,7 @@ test("Yokofudori 4e bishop bundled line reaches every reviewed leaf", async ({ p
 
 test("Yokofudori 3c knight bundled line replays the complete cited sequence", async ({ page }) => {
   await page.goto("/openings");
-  await showOpeningTypeLines(page, "横歩取り△3三桂");
-  const card = openingLineByExactTitle(page, "横歩取り△3三桂");
-  await expect(card).toHaveCount(1);
-  await expect(card).toContainText("16手");
-  await card.getByRole("link", { name: "学習する", exact: true }).click();
+  await startOpening(page, "横歩取り△3三桂", "横歩取り△3三桂", 16);
 
   const next = page.getByRole("button", { name: "本線を一手進む", exact: true });
   const history = page.locator(".move-history .move-usi");
@@ -1462,11 +1466,7 @@ test("Yokofudori 3c knight bundled line replays the complete cited sequence", as
 
 test("Yokofudori 3c bishop bundled line replays the complete cited sequence", async ({ page }) => {
   await page.goto("/openings");
-  await showOpeningTypeLines(page, "横歩取り△3三角");
-  const card = openingLineByExactTitle(page, "横歩取り△3三角");
-  await expect(card).toHaveCount(1);
-  await expect(card).toContainText("16手");
-  await card.getByRole("link", { name: "学習する", exact: true }).click();
+  await startOpening(page, "横歩取り△3三角", "横歩取り△3三角", 16);
 
   const next = page.getByRole("button", { name: "本線を一手進む", exact: true });
   const history = page.locator(".move-history .move-usi");
@@ -1508,11 +1508,7 @@ test("Yokofudori 3c bishop bundled line replays the complete cited sequence", as
 test("Yokofudori 2c pawn preserves the existing branches and extends the main line to ply 17", async ({ page }, testInfo) => {
   test.setTimeout(60_000);
   await page.goto("/openings");
-  await showOpeningTypeLines(page, "横歩取り△2三歩");
-  const card = openingLineByExactTitle(page, "横歩取り△2三歩");
-  await expect(card).toHaveCount(1);
-  await expect(card).toContainText("17手");
-  await card.getByRole("link", { name: "学習する", exact: true }).click();
+  await startOpening(page, "横歩取り△2三歩", "横歩取り△2三歩", 17);
 
   const next = page.getByRole("button", { name: "本線を一手進む", exact: true });
   const back = page.getByRole("button", { name: "一手戻る", exact: true });
@@ -1811,8 +1807,7 @@ test("Yokofudori 2c pawn preserves the existing branches and extends the main li
 test("Yokofudori 2c pawn accepts two keyboard choices after B*2e and stops at ply 17", async ({ page }, testInfo) => {
   await page.setViewportSize({ width: 360, height: 800 });
   await page.goto("/openings");
-  await showOpeningTypeLines(page, "横歩取り△2三歩");
-  await openingLineByExactTitle(page, "横歩取り△2三歩").getByRole("link", { name: "学習する", exact: true }).click();
+  await startOpening(page, "横歩取り△2三歩");
 
   const board = page.getByTestId("shogi-board");
   const square = (at: string) => board.locator(`[data-square="${at}"]`);
