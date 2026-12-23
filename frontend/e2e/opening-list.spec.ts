@@ -146,7 +146,7 @@ test.describe("A-1 固定一覧", () => {
   });
 
   test("準備中・固定・未分類・同名別ID、カテゴリ＋タグ＋検索、条件解除", async ({ page }) => {
-    await fixture(page);
+    const data = await fixture(page);
     await page.goto("/openings");
     await expect(card(page, "準備中の戦型")).toContainText("定跡手順は準備中");
     await expect(card(page, "相掛かり").getByRole("link")).toHaveAttribute("href", "/openings/static-rook-rapid-attack");
@@ -154,6 +154,9 @@ test.describe("A-1 固定一覧", () => {
     await page.getByRole("button", { name: "相居飛車" }).click();
     await page.getByRole("combobox").selectOption("a");
     await expect(page.getByTestId("opening-type-card")).toHaveCount(2);
+    await expect(page.getByTestId("opening-type-card-title")).toHaveText(["同名", pawn]);
+    await expect(card(page, "未分類")).toHaveCount(0);
+    await expect(page).toHaveURL(/\/openings\?category=1&tag=a$/);
     await search(page).fill("同じ");
     await expect(page.getByTestId("opening-type-card")).toHaveCount(1);
     const same = card(page, "同名");
@@ -161,6 +164,7 @@ test.describe("A-1 固定一覧", () => {
     await expect(same.getByRole("link", { name: /同じ名前/ })).toHaveCount(2);
     await expect(same.getByRole("link").first()).toHaveAttribute("href", "/openings/44");
     await expect(same.getByRole("link").last()).toHaveAttribute("href", "/openings/45");
+    await expect(page).toHaveURL(`/openings?category=1&tag=a&q=${encodeURIComponent("同じ")}&type=6`);
     await page.reload();
     await expect(same.getByRole("link")).toHaveCount(2);
     await expect(search(page)).toHaveValue("同じ");
@@ -170,7 +174,92 @@ test.describe("A-1 固定一覧", () => {
     await expect(page.getByTestId("opening-types-empty")).toContainText("条件に合う手順はありません");
     await page.getByRole("button", { name: "条件を解除" }).click();
     await expect(page).toHaveURL(/\/openings$/);
+    await expect(page.getByTestId("opening-type-card")).toHaveCount(data.types.length);
     await expect(card(page, "矢倉")).toContainText("2つの手順");
+  });
+
+  for (const order of ["カテゴリ→タグ", "タグ→カテゴリ", "カテゴリ→タグ→検索"] as const) {
+    test(`再描画を挟まずに条件を変更しても選択を保持する（${order}）`, async ({ page }) => {
+      await fixture(page);
+      await page.goto("/openings");
+      const category = page.getByRole("button", { name: "相居飛車" });
+      await expect(page.getByRole("option", { name: /タグA/ })).toHaveCount(1);
+      // Playwright の操作間隔や実行環境に依存せず、同じタスク内で続けて入力する。
+      await category.evaluate((button: HTMLButtonElement, order) => {
+        const select = document.querySelector<HTMLSelectElement>(".opening-tag-filter select")!;
+        const chooseTag = () => {
+          select.value = "a";
+          select.dispatchEvent(new Event("change", { bubbles: true }));
+        };
+        if (order === "タグ→カテゴリ") chooseTag();
+        button.click();
+        if (order !== "タグ→カテゴリ") chooseTag();
+        if (order === "カテゴリ→タグ→検索") {
+          const input = document.querySelector<HTMLInputElement>('input[type="search"]')!;
+          input.setRangeText("三歩");
+          input.dispatchEvent(new Event("input", { bubbles: true }));
+        }
+      }, order);
+      const q = order === "カテゴリ→タグ→検索" ? "三歩" : "";
+      const url = "/openings?category=1&tag=a" + (q ? "&q=" + encodeURIComponent(q) : "");
+      await expect(page).toHaveURL(url);
+      await expect(category).toHaveAttribute("aria-pressed", "true");
+      await expect(page.getByRole("combobox")).toHaveValue("a");
+      await expect(search(page)).toHaveValue(q);
+      await expect(page.getByTestId("opening-type-card-title")).toHaveText(q ? [pawn] : ["同名", pawn]);
+      if (q) {
+        const link = card(page, pawn).getByRole("link");
+        await link.click();
+        await expect(page).toHaveURL("/openings/47");
+        await back(page).click();
+        await expect(page).toHaveURL(url);
+        await expect(link).toBeFocused();
+        await expect(search(page)).toHaveValue(q);
+      }
+    });
+  }
+
+  test("条件解除直後に再選択しても以前のタグ・検索・展開は戻らない", async ({ page }) => {
+    await fixture(page);
+    await page.goto("/openings?category=1&tag=a&q=同じ&type=6");
+    await expect(card(page, "同名").getByRole("link")).toHaveCount(2);
+    const category = page.getByRole("button", { name: "未分類" });
+    await category.evaluate((button: HTMLButtonElement) => {
+      document.querySelector<HTMLButtonElement>(".opening-filter-fields button")!.click();
+      button.click();
+    });
+    await expect(page).toHaveURL("/openings?category=2");
+    await expect(category).toHaveAttribute("aria-pressed", "true");
+    await expect(page.getByRole("combobox")).toHaveValue("");
+    await expect(search(page)).toHaveValue("");
+    await expect(page.getByTestId("opening-type-card-title")).toHaveText(["未分類"]);
+  });
+
+  test("カテゴリを切り替えた後に古い応答が届いても最新のカテゴリとタグを使う", async ({ page }) => {
+    await fixture(page);
+    const slow = "**/api/opening-types?category_id=2";
+    let release!: () => void;
+    const delayed = new Promise<void>((done) => { release = done; });
+    await page.route(slow, async (route) => {
+      await delayed;
+      await route.fallback();
+    });
+    await page.goto("/openings?tag=a");
+    await expect(page.getByTestId("opening-type-card-title")).toHaveText(["未分類", "同名", pawn]);
+    const requested = page.waitForRequest(slow);
+    await page.getByRole("button", { name: "未分類" }).click();
+    await requested;
+    await expect(page.getByTestId("opening-type-card")).toHaveCount(0);
+    const category = page.getByRole("button", { name: "相居飛車" });
+    await category.click();
+    await expect(page.getByTestId("opening-type-card-title")).toHaveText(["同名", pawn]);
+    const response = page.waitForResponse(slow);
+    release();
+    await response;
+    await expect(page).toHaveURL("/openings?category=1&tag=a");
+    await expect(category).toHaveAttribute("aria-pressed", "true");
+    await expect(page.getByRole("combobox")).toHaveValue("a");
+    await expect(page.getByTestId("opening-type-card-title")).toHaveText(["同名", pawn]);
   });
 
   for (const mobile of [false, true]) {
@@ -228,6 +317,8 @@ test.describe("A-1 固定一覧", () => {
     const response = page.waitForResponse("**/api/openings?tag=a");
     release();
     await response;
+    await expect(page).toHaveURL("/openings?tag=b");
+    await expect(select).toHaveValue("b");
     await expect(page.getByTestId("opening-type-card")).toHaveCount(1);
     await expect(card(page, "矢倉")).toBeVisible();
     await select.selectOption("a");

@@ -1,6 +1,6 @@
 import { useLayoutEffect, useRef } from "react";
 import { Link, useLocation, useNavigationType } from "react-router-dom";
-import { lineAnchor, rememberLine, useOpeningRestore, type OpeningFilters } from "./openingListNavigation";
+import { lineAnchor, readFilters, rememberLine, useOpeningRestore, type OpeningFilters } from "./openingListNavigation";
 import { staticLines, staticLinesForType, type StudyLine, type StudyRow } from "./openingTypeLines";
 import { useOpeningCatalog } from "./useOpeningCatalog";
 
@@ -26,6 +26,11 @@ interface Props {
   onChange: (next: OpeningFilters) => void;
 }
 
+// BrowserRouter は再描画より先に URL を置換する。連続操作では直前の選択を含む URL に変更を重ねる。
+function latestFilters() {
+  return readFilters(new URLSearchParams(window.location.search));
+}
+
 export default function OpeningLineStudySection({ filters, onChange }: Props) {
   const { category, tag, q } = filters;
   const search = useRef<HTMLInputElement>(null);
@@ -46,7 +51,14 @@ export default function OpeningLineStudySection({ filters, onChange }: Props) {
     if (search.current) search.current.value = "";
     onChange({ category: null, tag: "", q: "", type: null });
   }
-  const change = (patch: Partial<OpeningFilters>) => onChange({ ...filters, type: null, ...patch });
+  function change(patch: Partial<Omit<OpeningFilters, "type">>) {
+    onChange({ ...latestFilters(), ...patch, type: null });
+  }
+
+  function toggleType(id: number) {
+    const latest = latestFilters();
+    onChange({ ...latest, type: latest.type === id ? null : id });
+  }
 
   function renderType({ type, lines, problem }: StudyRow) {
     const expandable = rescue || lines.length > 1;
@@ -76,7 +88,7 @@ export default function OpeningLineStudySection({ filters, onChange }: Props) {
           <button
             type="button" className="primary-link" aria-expanded={expanded}
             aria-controls={expanded ? `opening-type-lines-${type.id}` : undefined}
-            onClick={() => change({ type: expanded ? null : type.id })}
+            onClick={() => toggleType(type.id)}
           >
             {expanded ? "手順を閉じる" : "手順を見る"}
           </button>
