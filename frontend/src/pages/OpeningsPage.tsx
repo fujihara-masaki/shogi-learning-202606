@@ -1,8 +1,9 @@
 import { Navigate, useSearchParams } from "react-router-dom";
+import { filterParams, readFilters } from "../components/openingListNavigation";
 import OpeningLineStudySection from "../components/OpeningLineStudySection";
 
 export default function OpeningsPage() {
-  const [searchParams] = useSearchParams();
+  const [searchParams, setSearchParams] = useSearchParams();
 
   // 旧URL(/openings?mode=next-move)からの互換リダイレクト。
   if (searchParams.get("mode") === "next-move") {
@@ -21,7 +22,10 @@ export default function OpeningsPage() {
         </p>
       </section>
 
-      <OpeningLineStudySection />
+      <OpeningLineStudySection
+        filters={readFilters(searchParams)}
+        onChange={(filters) => setSearchParams(filterParams(filters), { replace: true })}
+      />
     </div>
   );
 }

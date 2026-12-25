@@ -1,7 +1,9 @@
-import { useEffect, useMemo, useState } from "react";
-import { Link, Navigate, useParams } from "react-router-dom";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { Link, Navigate, useLocation, useNavigate, useParams } from "react-router-dom";
 import { type Move, type Square } from "tsshogi";
 import { fetchBookCandidates, fetchLearningSample, fetchOpening, type BookCandidatesResponse } from "../api/client";
+import { listReturn, plainClick } from "../components/openingListNavigation";
+import { positiveId } from "../components/openingTypeLines";
 import MoveHistory from "../components/MoveHistory";
 import OpeningVariationList from "../components/OpeningVariationList";
 import ShogiBoard from "../components/ShogiBoard";
@@ -30,9 +32,29 @@ export default function OpeningStudyPage() {
 function OpeningStudyContent({ id }: { id: string | undefined }) {
   const isSampleRoute = id?.startsWith("sample-") ?? false;
   const staticOpening = id ? findOpening(id) : undefined;
+  const numericId = positiveId(isSampleRoute ? id?.slice("sample-".length) : id);
+  const location = useLocation();
+  const navigate = useNavigate();
+  const destination = listReturn(location.state, id, window.history.state?.idx);
+  const backLink = (
+    <Link to={destination.url} onClick={(event) => {
+      if (destination.back && plainClick(event)) {
+        event.preventDefault();
+        navigate(-1);
+      }
+    }}>← 定跡一覧へ</Link>
+  );
+  const page = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    window.scrollTo(0, 0);
+    page.current?.focus({ preventScroll: true });
+  }, []);
+
   const [importedOpening, setImportedOpening] = useState<OpeningLine | null>(null);
   const [sampleOpening, setSampleOpening] = useState<OpeningLine | null>(null);
-  const [loadError, setLoadError] = useState<string | null>(null);
+  const [loadError, setLoadError] = useState<string | null>(
+    !staticOpening && !numericId ? (isSampleRoute ? "学習サンプルのIDが不正です。" : "指定された定跡が見つかりません。") : null,
+  );
   const [path, setPath] = useState<number[]>([]);
   const [feedback, setFeedback] = useState<string | null>(null);
   const [hintVisible, setHintVisible] = useState(false);
@@ -40,11 +62,9 @@ function OpeningStudyContent({ id }: { id: string | undefined }) {
   const [lastMoveFrom, setLastMoveFrom] = useState<Square | null>(null);
 
   useEffect(() => {
-    if (!id || !isSampleRoute) return;
-    const sampleId = Number(id.replace("sample-", ""));
-    if (!Number.isFinite(sampleId)) return;
+    if (!isSampleRoute || !numericId) return;
     let cancelled = false;
-    fetchLearningSample(sampleId)
+    fetchLearningSample(numericId)
       .then((sample) => {
         if (!cancelled) setSampleOpening(openingFromLearningSample(sample));
       })
@@ -54,12 +74,12 @@ function OpeningStudyContent({ id }: { id: string | undefined }) {
     return () => {
       cancelled = true;
     };
-  }, [id, isSampleRoute]);
+  }, [numericId, isSampleRoute]);
 
   useEffect(() => {
-    if (!id || isSampleRoute || staticOpening || !/^\d+$/.test(id)) return;
+    if (!numericId || isSampleRoute || staticOpening) return;
     let cancelled = false;
-    fetchOpening(Number(id))
+    fetchOpening(numericId)
       .then((opening) => {
         if (!cancelled) setImportedOpening(openingFromImportedLine(opening));
       })
@@ -69,7 +89,7 @@ function OpeningStudyContent({ id }: { id: string | undefined }) {
     return () => {
       cancelled = true;
     };
-  }, [id, isSampleRoute, staticOpening]);
+  }, [numericId, isSampleRoute, staticOpening]);
 
   const opening = staticOpening ?? (isSampleRoute ? sampleOpening : importedOpening);
   const state = useMemo(() => (opening ? applyOpeningPath(opening, path) : null), [opening, path]);
@@ -82,8 +102,8 @@ function OpeningStudyContent({ id }: { id: string | undefined }) {
 
   if (loadError) {
     return (
-      <div className="opening-study-page" data-testid="opening-study-page">
-        <Link to="/openings">← 定跡一覧へ</Link>
+      <div className="opening-study-page" data-testid="opening-study-page" ref={page} tabIndex={-1} aria-label="定跡学習">
+        {backLink}
         <div className="banner banner-error" role="alert">{loadError}</div>
       </div>
     );
@@ -93,9 +113,9 @@ function OpeningStudyContent({ id }: { id: string | undefined }) {
   }
   if (!opening || !state) {
     return (
-      <div className="opening-study-page" data-testid="opening-study-page">
-        <Link to="/openings">← 定跡一覧へ</Link>
-        <p className="muted">定跡を読み込み中...</p>
+      <div className="opening-study-page" data-testid="opening-study-page" ref={page} tabIndex={-1} aria-label="定跡学習">
+        {backLink}
+        <p role="status" className="muted">定跡を読み込み中...</p>
       </div>
     );
   }
@@ -194,8 +214,8 @@ function OpeningStudyContent({ id }: { id: string | undefined }) {
   const hasPreviousBranch = pathBeforePreviousBranch(opening, path).length < path.length;
 
   return (
-    <div className="opening-study-page" data-testid="opening-study-page">
-      <Link to="/openings">← 定跡一覧へ</Link>
+    <div className="opening-study-page" data-testid="opening-study-page" ref={page} tabIndex={-1} aria-label="定跡学習">
+      {backLink}
       <h1>{opening.name}</h1>
       <p className="muted">{opening.category} / {opening.description}</p>
       <div className="player-layout">
