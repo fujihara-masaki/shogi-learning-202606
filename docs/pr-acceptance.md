@@ -31,13 +31,14 @@ Copy-Item -LiteralPath .\scripts -Destination $tool -Recurse
 
 - AT1a では `-PR 123` だけでも照会します。番号は半角の正の十進整数です。`-ReviewAndRun` と `-Manual` は未実装で、併用・重複も拒否します。
 - 端末と `%LOCALAPPDATA%\ShogiAT\runs\<照会ID>\result.md` で保留理由、次の操作、版、前回承認からの追加差分、base 側、PR 全差分、予定を確認します。固定 URL は完全な SHA 同士の比較です。履歴書換えや比較上限（300件）では「比較不能」とし、全差分に戻ります。全体の取得失敗、3000件超、再照会での更新は「暫定」です。
-- [管理側の対応表](../scripts/acceptance/plan.py)で全差分の旧名と新名を照合します。共通5工程は文書のみでも予定し、UI1 は A-1・A-2、後続の実通信、手動票を区別します。依存・導入処理・起動設定・試験の表示はファイル名から判断した確認箇所です。内容の安全性は固定差分で確認してください。
+- [管理側の対応表](../scripts/acceptance/plan.py)で全差分の旧名と新名を照合します。半角空白と全角空白は区別します。依存・導入処理・起動設定・試験の表示はファイル名から判断した確認箇所です。内容の安全性は固定差分で確認してください。
+- 想定許可範囲は準備と共通5工程です。UI1 該当時は共通 Chromium の結果から `UI1-A-1` と `UI1-A-2` も確認します。`UI1-W`（W 実通信）と `UI1-A-live`（追加の実画面試験）は承認対象外の参考予定です。手動票に起動許可は含みません。
 - `result.json` の `query_ok` が照会の成否です。`execution_allowed` と `automatic_tests` は常に false です。未確定の全差分は `null`、確定した0件は `[]` です。記録はローカル限定で、PR 本文・パッチ・認証ヘッダーは保存しません。
 
 | 終了コード | 意味・対処 |
 | --- | --- |
-| 0 | 照会完了。未承認、再承認待ち、閉鎖・マージ済みを含みます。受入は未判定です |
-| 2 | 入力・未実装操作、外部 fork、取得・比較・記録照合不能。番号や読取権限、通信、利用制限、版・記録を確認して再照会します |
+| 0 | 照会完了。未承認・再承認待ちを含みます。閉鎖・マージ済みは承認記録の照合対象外で、記録を読まず、前回との比較や記録の異常検出も行いません。受入は未判定です |
+| 2 | 入力・未実装操作、外部 fork、取得・比較不能、オープン PR の記録照合不能（形式不正等）。番号や読取権限、通信、利用制限、版・記録を確認して再照会します |
 | 3 / 5 | 管理用 Python の不足／照会中断 |
 | 7 | 管理領域・保存の不備。初因も端末で確認し、権限や空き容量を確認します。途中のファイルは未確定です |
 
@@ -51,21 +52,60 @@ Copy-Item -LiteralPath .\scripts -Destination $tool -Recurse
 | 固定応答 #92・更新 | 承認 不一致／a935d12 → a7bc211／前回からの追加差分 2件（一覧実装と E2E）／base 変更なし／PR 全差分 10件／再承認が必要 |
 | 実際の GitHub #93 | マージ済み／head b5fe9c8／マージコミット（別版）0904924／PR 全差分 2件／実行不可 |
 
-開発時は Linux・Python 3.12 で固定応答のテストと #93 の読取を確認しました。Windows 11・PowerShell 5.1 の両入口、実行ポリシー、Windows アカウント照合は実機未確認です。初期設定後、配布元で次を実行できます。
+開発時は Linux・Python 3.12 で固定応答を検証しました。#93 は初版での実照会例です。Windows 11・PowerShell 5.1 の両入口、実行ポリシー、Windows アカウント照合は実機未確認です。
+
+### PR #94 の修正版だけを別の場所に準備する
+
+この取得例だけ Git for Windows を使います。一般権限の Windows PowerShell 5.1 で任意の場所から実行します。新規フォルダーで PR #94 の head を取得するため、作業中のブランチや未コミット変更に触れません。
 
 ```powershell
-& $python -I -S -B -m unittest discover -s .\tests\acceptance -v
+$python = $env:SHOGI_AT_PYTHON
+if (-not $python) { $python = "$env:LOCALAPPDATA\Programs\Python\Python312\python.exe" }
+& $python -I -S -B --version
+$tool = Join-Path $env:TEMP ("AT1a 確認 " + [guid]::NewGuid().ToString('N'))
+New-Item -ItemType Directory -Path $tool -ErrorAction Stop | Out-Null
+git -C $tool init -q
+if ($LASTEXITCODE -ne 0) { throw '確認用リポジトリの作成失敗' }
+git -C $tool fetch --depth=1 --no-tags https://github.com/fujihara-masaki/shogi-learning-202606.git refs/pull/94/head
+if ($LASTEXITCODE -ne 0) { throw 'PR #94 の取得失敗' }
+$revision = git -C $tool rev-parse --verify FETCH_HEAD
+$revision
+```
+
+表示された完全な SHA が修正報告の head と一致することを確認します。異なる場合は後続変更を確認してから進めてください。同じ PowerShell で管理ツール・専用テスト・ガイドだけを取り出し、内容をレビューします。
+
+```powershell
+git -C $tool checkout $revision -- scripts tests/acceptance docs/pr-acceptance.md
+if ($LASTEXITCODE -ne 0) { throw '確認用ファイルの取得失敗' }
+$tests = Join-Path $tool 'tests\acceptance'
 $before = Get-ChildItem Env: | Sort-Object Name
+```
+
+### 入口ごとに確認する
+
+まず `.cmd` を単独で確認します。先頭のオフラインテストは `.ps1` を含めない一時コピーを使います。続く #93 は実照会です。
+
+```powershell
+& $python -I -S -B -m unittest discover -s $tests -v -k test_windows_cmd
 & "$tool\scripts\acceptance.cmd" -PR 93 -PlanOnly
-$LASTEXITCODE
-& "$tool\scripts\acceptance.ps1" -PR 93 -PlanOnly
 $LASTEXITCODE
 & "$tool\scripts\acceptance.cmd" -PR 0
 $LASTEXITCODE
 Compare-Object $before (Get-ChildItem Env: | Sort-Object Name) -Property Name,Value | Select-Object Name
 ```
 
-固定応答テストはオフラインで動きます。Windows では一時コピーで両入口も試すため、既に `.ps1` が許可された環境で実施します。実照会は #93 が両方とも上表の結果で終了 0、照会 ID は別、0 番は終了 2 が期待値です。環境変数の差分は空で、通常の作業位置、DB、既存の承認記録に変更がなく、新しい照会結果だけが残ることを確認します。
+実行ポリシーで `.ps1` を使えなければここで止め、`.ps1` は未実施と記録します。ポリシー変更や回避は不要です。許可された環境では次のオフライン全件テスト（両入口を含む）と `.ps1` の実照会も行います。
+
+```powershell
+& $python -I -S -B -m unittest discover -s $tests -v
+& "$tool\scripts\acceptance.ps1" -PR 93 -PlanOnly
+$LASTEXITCODE
+& "$tool\scripts\acceptance.ps1" -PR 0
+$LASTEXITCODE
+Compare-Object $before (Get-ChildItem Env: | Sort-Object Name) -Property Name,Value | Select-Object Name
+```
+
+各入口で該当テストの `ok`、#93 が上表の結果で終了 0、0 番が終了 2 を確認します。照会 ID は毎回別です。環境変数の差分は空で、通常の作業位置、DB、既存の承認記録に変更がなく、新しい照会結果だけが残ることを確認します。スキップ・実行拒否・未実施の入口は合格に含めません。
 
 ## AT1b への引継ぎ
 
@@ -73,4 +113,5 @@ Compare-Object $before (Get-ChildItem Env: | Sort-Object Name) -Property Name,Va
 
 - UTF-8 の単一オブジェクトで `schema` は `local-review-v1`。`review_id`、Windows の `user_id`（ドメイン名または PC 名とユーザー名）、UTC 秒単位の `approved_at` と `revoked_at`（未撤回時は null）、固定比較 `url`、`target`、`scope` を必須とします。時刻は `YYYY-MM-DDTHH:MM:SSZ` です。
 - `target` は `repo_id, pr, kind, head, tree, base_ref, base`。対象は `pr-head` に限定します。`scope` は準備条件・試験定義・対応表の版（`preparation, definitions, mapping`）と ID 集合（`permissions, tests, manual, criteria`）です。現在値は照会結果の `snapshot`、`tree`、`plan.scope` を参照します。W の準備状況や照会 ID は条件に含めません。
+- 記録形式は `local-review-v1`、対応表は `UI1-1` のまま、試験定義を `AT1a-2` に更新しました。`scope.tests` は共通5件（`pytest`、`Vitest`、`lint`、`build`、`Playwright-Chromium`）と UI1 該当時の共通内2件です。参考予定は結果の `plan.reference_tests` にだけ置きます。旧定義 `AT1a-1`、余分な許可・試験、必須試験の不足は不一致です。既存記録の自動移行・上書きは行いません。
 - 最新の記録を比較元とし、撤回・版や範囲の不一致は再承認とします。同一条件の有効記録の重複、作成者不明、形式不正、リンク先の記録などは採用しません。承認の発行・撤回、保存時の所有者・アクセス権の検証と再照合は AT1b に残ります。

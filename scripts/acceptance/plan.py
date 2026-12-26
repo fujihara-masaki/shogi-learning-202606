@@ -2,7 +2,7 @@
 from fnmatch import fnmatchcase
 from pathlib import PurePosixPath
 
-DEFINITIONS = "AT1a-1"
+DEFINITIONS = "AT1a-2"
 MAPPING = "UI1-1"
 PREPARATION = "isolated-1"
 COMMON = {
@@ -22,9 +22,11 @@ UI1 = (
     "frontend/src/index.css",
     "frontend/e2e/opening-list.spec.ts",
 )
-ADDITIONAL = {
+UI1_COMMON_RESULTS = {
     "UI1-A-1": "固定一覧・連続入力と復帰（共通 Chromium 内、AT2d）",
     "UI1-A-2": "隔離DB・実 API の候補とリンク（共通 Chromium 内、AT2d）",
+}
+UI1_REFERENCE_TESTS = {
     "UI1-W": "W 実通信・4 API と描画（AT3b 未実装・必須条件は未確定）",
     "UI1-A-live": "1280×720・360×800 で実通信の連続操作と復帰（AT4a 未実装）",
 }
@@ -73,20 +75,21 @@ def make_plan(files):
         manual += ["UI1-input", "UI1-device"]
     if any(labels(path) for path in names):
         manual.append("impact")
+    additional = UI1_COMMON_RESULTS if matched else {}
     scope = {
         "preparation": PREPARATION, "definitions": DEFINITIONS, "mapping": MAPPING,
         "permissions": ["prepare", "common"],
-        "tests": list(COMMON), "manual": manual, "criteria": ["common-all"],
+        "tests": [*COMMON, *additional], "manual": manual, "criteria": ["common-all"],
     }
     if matched:
         scope["criteria"].append("UI1-A")
-        scope["tests"].extend(ADDITIONAL)
         scope["permissions"].append("UI1-common-results")
     return {
         "provisional": files is None,
         "scope": scope, "matched": matched, "unregistered": unknown,
         "preparation": "独立 clone、専用 venv・pip、npm ci、Chromium、隔離 fixture（AT2 未実装）",
-        "common": COMMON, "additional": ADDITIONAL if matched else {},
+        "common": COMMON, "additional": additional,
+        "reference_tests": UI1_REFERENCE_TESTS if matched else {},
         "manual": {key: MANUAL[key] for key in manual},
         "w": "準備未確認（W3 未判定・AT3 未実装）",
         "basis": "0904924 PR受入試験自動化計画 §6・8 / 定跡学習UI計画 §4 A",

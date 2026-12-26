@@ -17,7 +17,6 @@ SCRIPTS = Path(__file__).resolve().parents[2] / "scripts"
 sys.path.insert(0, str(SCRIPTS / "acceptance"))
 import github_read as github
 import inquiry
-import plan
 import reviews
 
 REAL_GET = github.get
@@ -46,6 +45,9 @@ FILES = [
     )
 ]
 EXTRA = [dict(FILES[0], status="modified"), FILES[2]]
+COMMON_IDS = ["pytest", "Vitest", "lint", "build", "Playwright-Chromium"]
+UI1_IDS = ["UI1-A-1", "UI1-A-2"]
+REFERENCE_IDS = ["UI1-W", "UI1-A-live"]
 USER = "PC\\tester"
 SECRET = "secret-value-must-never-appear"
 
@@ -75,7 +77,13 @@ def review(head=FINAL):
         "approved_at": "2025-01-01T00:00:00Z", "revoked_at": None,
         "target": {"repo_id": 1267248811, "pr": 92, "kind": "pr-head", "head": head,
                    "tree": TREES[head], "base_ref": BRANCH, "base": BASE},
-        "scope": plan.make_plan(github.changes(FILES))["scope"],
+        "scope": {
+            "preparation": "isolated-1", "definitions": "AT1a-2", "mapping": "UI1-1",
+            "permissions": ["prepare", "common", "UI1-common-results"],
+            "tests": COMMON_IDS + UI1_IDS,
+            "manual": ["review", "UI1-input", "UI1-device", "impact"],
+            "criteria": ["common-all", "UI1-A"],
+        },
         "url": github.reference(BASE, head),
     }
 
@@ -132,6 +140,136 @@ class InquiryTests(unittest.TestCase):
             code = inquiry.main(list(args))
         self.assertNotIn(SECRET, output.getvalue())
         return code, output.getvalue()
+
+    def saved_query(self, expected_code=0):
+        runs = self.root / "runs"
+        before = set(runs.glob("*"))
+        code, text = self.run_cli("-PR", "92", "-PlanOnly")
+        self.assertEqual(code, expected_code, text)
+        directory, = set(runs.glob("*")) - before
+        data = json.loads((directory / "result.json").read_text(encoding="utf-8"))
+        md = (directory / "result.md").read_text(encoding="utf-8")
+        self.assertEqual(data["exit_code"], expected_code)
+        self.assertFalse(data["execution_allowed"])
+        self.assertFalse(data["automatic_tests"])
+        self.assertIn("照会のみ・自動試験なし", text)
+        return data, text, md
+
+    def test_ui1_review_separates_reference_tests(self):
+        path = self.put(review())
+        before = path.read_bytes()
+        data, text, md = self.saved_query()
+        self.assertEqual(data["approval"], "有効")
+        self.assertEqual(data["differences"], [])
+        plan = data["plan"]
+        self.assertCountEqual(plan["scope"]["tests"], COMMON_IDS + UI1_IDS)
+        self.assertCountEqual(plan["additional"], UI1_IDS)
+        self.assertCountEqual(plan["reference_tests"], REFERENCE_IDS)
+        self.assertEqual(before, path.read_bytes())
+        for output in (text, md):
+            approved, marker, reference = output.partition("参考予定（承認対象外）")
+            self.assertTrue(marker)
+            for key in COMMON_IDS + UI1_IDS:
+                self.assertIn(key, approved)
+            for key in REFERENCE_IDS:
+                self.assertNotIn(key, approved)
+                self.assertIn(key, reference)
+
+    def test_non_ui1_only_common(self):
+        self.pr = pull(changed_files=1)
+        self.files = self.many(1)
+        plan = self.query()["plan"]
+        self.assertCountEqual(plan["scope"]["tests"], COMMON_IDS)
+        self.assertFalse(plan["additional"])
+        self.assertFalse(plan["reference_tests"])
+
+    def test_review_extra_permission_or_missing_required_test(self):
+        for field, extra, missing, difference in (
+            ("permissions", ["W"], [], "許可範囲 除外 W"),
+            ("tests", REFERENCE_IDS, [], "試験 除外 UI1-A-live, UI1-W"),
+            ("tests", [], ["pytest"], "試験 追加 pytest"),
+            ("tests", [], ["UI1-A-2"], "試験 追加 UI1-A-2"),
+        ):
+            with self.subTest(difference=difference):
+                record = review()
+                ids = record["scope"][field]
+                record["scope"][field] = [key for key in ids if key not in missing] + extra
+                path = self.put(record)
+                before = path.read_bytes()
+                data, text, md = self.saved_query()
+                self.assertEqual(data["approval"], "不一致")
+                self.assertEqual(data["differences"], [difference])
+                self.assertIn(difference, text)
+                self.assertIn(difference, md)
+                self.assertEqual(before, path.read_bytes())
+
+    def test_old_definition_requires_review_without_migration(self):
+        record = review()
+        record["scope"]["definitions"] = "AT1a-1"
+        record["scope"]["tests"].extend(REFERENCE_IDS)
+        path = self.put(record)
+        before = path.read_bytes()
+        data, text, _ = self.saved_query()
+        self.assertEqual(data["approval"], "不一致")
+        self.assertIn("試験定義 AT1a-1 → AT1a-2", text)
+        self.assertIn("再承認", text)
+        self.assertEqual(before, path.read_bytes())
+
+    def test_filename_spaces_preserved(self):
+        names = ["docs/手順説明.md", "docs/手順 説明.md", "docs/手順　説明.md"]
+        for paths in ([names[0]], [names[1]], [names[2]], names):
+            with self.subTest(paths=paths):
+                self.pr = pull(changed_files=len(paths))
+                self.files = [{"filename": name, "status": "added"} for name in paths]
+                data, text, md = self.saved_query()
+                self.assertEqual([row["path"] for row in data["files"]], paths)
+                self.assertCountEqual(data["plan"]["unregistered"], paths)
+                for name in paths:
+                    self.assertIn("追加  " + name, text)
+                    self.assertIn("追加  " + name, md)
+
+    def test_renamed_paths_in_full_and_incremental_reports(self):
+        self.put(review(OLD))
+        old, new = "docs/旧　手順.md", "docs/新　手順.md　"
+        self.pr = pull(changed_files=1)
+        self.files = [{"filename": new, "status": "renamed", "previous_filename": old}]
+        self.deltas[OLD, FINAL] = comparison(OLD, FINAL, self.files)
+        data, text, md = self.saved_query()
+        expected = [{"status": "renamed", "path": new, "previous": old}]
+        self.assertEqual(data["files"], expected)
+        self.assertEqual(data["additional_diff"]["files"], expected)
+        for output in (text, md):
+            self.assertEqual(output.count(f"改名  {old} → {new}\n"), 2)
+
+    def test_invalid_paths_and_strict_metadata(self):
+        self.pr = pull(changed_files=1)
+        for key in ("filename", "previous_filename"):
+            for invalid in ("", None, 123, "a\n", "a\x00b", "a\x1b", "a\u202eb", "a\u2028b"):
+                with self.subTest(key=key, invalid=invalid):
+                    self.files = [{"status": "renamed", "filename": "new",
+                                   "previous_filename": "old", key: invalid}]
+                    self.assertIsNone(self.query()["files"])
+        self.pr["base"]["ref"] = "branch　name"
+        self.files = self.many(1)
+        self.assertFalse(self.query()["query_ok"])
+
+    def test_invalid_record_only_checked_for_open_pr(self):
+        path = self.put(review())
+        path.write_text("{", encoding="utf-8")
+        data, text, _ = self.saved_query(expected_code=2)
+        self.assertEqual(data["approval"], "形式不正")
+        self.assertIn("形式不正", text)
+        for merged in (False, True):
+            with self.subTest(merged=merged), patch.object(reviews, "previous") as read:
+                self.pr = pull(state="closed", merged=merged, merge_commit_sha=MERGE)
+                data, text, md = self.saved_query()
+                read.assert_not_called()
+                self.assertTrue(data["query_ok"])
+                self.assertIn("照合対象外", data["approval"])
+                self.assertNotIn("previous", data)
+                for output in (text, md):
+                    self.assertIn("照合対象外", output)
+                    self.assertIn("マージ済み" if merged else "閉鎖済み", output)
 
     def test_first_and_new_run_id(self):
         self.files[0]["patch"] = SECRET
@@ -392,10 +530,22 @@ class InquiryTests(unittest.TestCase):
             self.assertEqual(self.query()["approval"], "形式不正")
 
     def test_isolated_entry_points(self):
+        self.check_entry("python")
+
+    @unittest.skipUnless(os.name == "nt", "Windows cmd.exe が必要")
+    def test_windows_cmd(self):
+        self.check_entry("cmd")
+
+    @unittest.skipUnless(os.name == "nt", "Windows PowerShell 5.1 が必要")
+    def test_windows_ps1(self):
+        self.check_entry("ps1")
+
+    def check_entry(self, launcher):
         # Replace only the HTTP boundary in a disposable tool copy. There is
         # deliberately no test switch or configurable API URL in the real CLI.
         scripts = self.local / "管理 用" / "scripts"
-        shutil.copytree(SCRIPTS, scripts)
+        ignore = shutil.ignore_patterns("*.ps1") if launcher == "cmd" else None
+        shutil.copytree(SCRIPTS, scripts, ignore=ignore)
         program = scripts / "acceptance" / "__main__.py"
         responses = {
             "/pulls/92": self.pr,
@@ -412,26 +562,27 @@ class InquiryTests(unittest.TestCase):
         cwd.mkdir()
         (cwd / "reviews").mkdir()
         (cwd / "reviews" / "R1.json").write_text(SECRET, encoding="utf-8")
-        entries = [[sys.executable, "-I", "-S", "-B", str(program.parent)]]
-        if os.name == "nt":
-            entries += [
-                [os.environ["ComSpec"], "/d", "/c", str(scripts / "acceptance.cmd")],
-                ["powershell.exe", "-NoProfile", "-NonInteractive", "-File",
-                 str(scripts / "acceptance.ps1")],
-            ]
-        for entry in entries:
-            with self.subTest(entry=entry):
-                for args, expected in ((["-PR", "92", "-PlanOnly"], 0), (["-PR", "92"], 0),
-                                       (["-PR", "0"], 2), (["-PR", "92", "-Manual"], 2),
-                                       (["-PR", "92", "-ReviewAndRun"], 2)):
-                    proc = subprocess.run(entry + args, cwd=cwd, env=env,
-                                          capture_output=True, timeout=20)
-                    self.assertEqual(proc.returncode, expected, proc.stderr)
+        if launcher == "cmd":
+            entry = [os.environ["ComSpec"], "/d", "/c", str(scripts / "acceptance.cmd")]
+        elif launcher == "ps1":
+            entry = ["powershell.exe", "-NoProfile", "-NonInteractive", "-File",
+                     str(scripts / "acceptance.ps1")]
+        else:
+            entry = [sys.executable, "-I", "-S", "-B", str(program.parent)]
+        for args, expected in ((["-PR", "92", "-PlanOnly"], 0), (["-PR", "92"], 0),
+                               (["-PR", "0"], 2), (["-PR", "92", "-Manual"], 2),
+                               (["-PR", "92", "-ReviewAndRun"], 2)):
+            with self.subTest(args=args):
+                proc = subprocess.run(entry + args, cwd=cwd, env=env,
+                                      capture_output=True, timeout=20)
+                self.assertEqual(proc.returncode, expected, proc.stderr)
         reports = list(self.root.glob("runs/*/result.json"))
-        self.assertEqual(len(reports), len(entries) * 2)
+        self.assertEqual(len(reports), 2)
         for file in reports:
             result = json.loads(file.read_text(encoding="utf-8"))
             self.assertEqual(result["approval"], "未登録")
             self.assertEqual(len(result["files"]), 10)
+            self.assertFalse(result["execution_allowed"])
+            self.assertFalse(result["automatic_tests"])
         self.assertFalse((self.root / "reviews").exists())
         self.assertEqual((cwd / "reviews" / "R1.json").read_text(encoding="utf-8"), SECRET)

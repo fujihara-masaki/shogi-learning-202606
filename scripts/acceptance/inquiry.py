@@ -65,7 +65,10 @@ def inquire(pr, root):
         result["tree"] = github.commit_tree(snapshot["head"])
         stage = "PR 全差分取得"
         files = github.all_files(pr, snapshot["changed_files"])
-        status, record = reviews.previous(root, pr)
+        if snapshot["state"] == "open":
+            status, record = reviews.previous(root, pr)
+        else:
+            status, record = "照合対象外（承認記録を読み取らない）", None
         if record:
             old = record["target"]
             result["previous"] = {
@@ -96,7 +99,6 @@ def inquire(pr, root):
         if status in ("不一致", "失効"):
             result["next"] = "全差分と変更条件を再確認・再承認が必要（AT1b 以降）"
     if snapshot["state"] != "open":
-        status = "対象外（承認を引き継がない）"
         result["next"] = "試験に進まず終了。対象はオープン PR の head のみ"
     elif status == "未登録":
         holds.append("未承認（記録なし）")
@@ -121,7 +123,8 @@ def file_lines(title, diff):
     for row in files or []:
         names = list(paths(row))
         tags = sorted({tag for name in names for tag in labels(name)})
-        yield f"  {STATUS[row['status']]}  {' → '.join(names)}  {'・'.join(tags)}".rstrip()
+        suffix = "  " + "・".join(tags) if tags else ""
+        yield f"  {STATUS[row['status']]}  {' → '.join(names)}{suffix}"
 
 
 def report_lines(r):
@@ -166,14 +169,18 @@ def report_lines(r):
     yield f"準備  {plan['preparation']}  {scope['preparation']}"
     yield "共通（全 PR 必須・AT2 未実装）  " + " / ".join(
         f"{key} {description}" for key, description in plan["common"].items())
-    proposed = "準備・共通5工程" + ("・UI1 の共通試験結果の確認" if plan["matched"] else "")
+    proposed = "準備・共通5工程" + ("・UI1 の共通試験結果の確認" if plan["additional"] else "")
     yield f"想定許可範囲  {proposed}（手動起動・W 実通信なし）"
-    if plan["matched"]:
-        yield "追加（UI1 一覧に該当）  " + ", ".join(plan["matched"])
+    if plan["additional"]:
+        yield "共通内で確認（UI1 一覧に該当）  " + ", ".join(plan["matched"])
         for key, description in plan["additional"].items():
             yield f"  {key}  {description}"
     else:
-        yield "追加  " + ("判定不能" if plan["provisional"] else "UI1 該当なし")
+        yield "共通内で確認  " + ("判定不能" if plan["provisional"] else "UI1 該当なし")
+    if plan["reference_tests"]:
+        yield "参考予定（承認対象外）"
+        for key, description in plan["reference_tests"].items():
+            yield f"  {key}  {description}"
     yield "手動確認票  " + " / ".join(plan["manual"].values())
     yield "W 系  " + plan["w"]
     if plan["unregistered"]:

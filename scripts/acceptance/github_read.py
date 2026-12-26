@@ -57,6 +57,14 @@ def field(obj, key, kind=str):
     return value
 
 
+def filename(item, key):
+    # Preserve GitHub's spelling, including U+3000 (not printable in Python).
+    require(isinstance(item, dict) and isinstance(item.get(key), str))
+    name = item[key]
+    require(name and all(char.isprintable() or char == "\u3000" for char in name))
+    return name
+
+
 def sha(obj, key="sha"):
     value = field(obj, key)
     require(SHA.fullmatch(value) and value != "0" * 40, "SHA 欠落・形式不正")
@@ -107,14 +115,14 @@ def changes(items, seen=None):
     if seen is None:
         seen = set()
     for item in items:
-        path = field(item, "filename")
+        path = filename(item, "filename")
         status = field(item, "status")
         require(path not in seen, "重複ファイル")
         seen.add(path)
         require(status in ("added", "modified", "removed", "renamed", "copied", "changed"))
         row = {"status": status, "path": path}
         if status in ("renamed", "copied"):
-            row["previous"] = field(item, "previous_filename")
+            row["previous"] = filename(item, "previous_filename")
             require(row["previous"] != path)
         files.append(row)
     return files
