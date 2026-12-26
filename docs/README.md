@@ -21,6 +21,7 @@ READMEは起動までの入口に絞り、詳細を次の文書に分けてい�
 
 以下は検討時点の現状、計画、完了済み項目を含む履歴資料です。現在の機能や操作の根拠にはREADMEと上記ガイド、最終的には実装・テストを使用してください。
 
+- [PR受入試験自動化計画](pr-acceptance-automation-plan.md) — Windows 11 での対象版・承認の照合、共通試験、実画面確認と結果保存の開発計画
 - [定跡分岐学習・Wikipedia import計画](opening-branch-learning-wikipedia-import-plan.md)
 - [高度な定跡分岐可視化 follow-up計画](opening-visual-branch-tree-followup-plan.md)
 - [次の一手 UX/UI改善設計](next-move-improvement-plan.md)
