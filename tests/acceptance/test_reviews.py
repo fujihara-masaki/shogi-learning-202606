@@ -210,11 +210,12 @@ class ReviewTests(FixedResponses):
 
     def test_base_299_allows_approval_and_reissue(self):
         self.base_change(299)
+        self.assertEqual(len(self.saved_query()[0]["base_diff"]["files"]), 299)
+        self.perform("撤回", option=REVOKE, answer="r")
         data = self.perform("発行")
         self.assertEqual(len(data["base_diff"]["files"]), 299)
         self.assertEqual(len(data["files"]), 10)
-        self.perform("撤回", option=REVOKE, answer="r")
-        self.assertNotEqual(data["review_id"], self.perform("発行")["review_id"])
+        self.assertNotEqual(data["review_id"], "R1")
 
     def check_persistent_base_hold(self, cause, reason):
         initial, text, md = self.saved_query(expected_code=2)
@@ -274,7 +275,10 @@ class ReviewTests(FixedResponses):
         def fail_compare(_):
             self.deltas[BASE, new_base]["files"] = None
             return "y"
-        self.assertIn("比較結果", self.perform("保留", 2, answer=fail_compare)["reason"])
+        held = self.perform("保留", 2, answer=fail_compare)
+        self.assertIn("比較結果", held["reason"])
+        self.assertEqual(held["base_diff"]["status"], "比較不能")
+        self.assertIn("復旧後に", held["next"])
         self.assertEqual(self.records(), [review()])
 
     def test_no_reuse_of_copied_practice_records(self):

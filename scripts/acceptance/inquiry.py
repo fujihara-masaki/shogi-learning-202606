@@ -53,7 +53,7 @@ def initial_result(pr):
 
 
 def base_recovery(pr, diff):
-    if diff["cause"] in ("file_limit", "ancestry"):
+    if diff.get("cause") in ("file_limit", "ancestry"):
         return ("履歴を保全し、base 側の固定 URL で両版を確認。撤回や同条件の再試行では解消しません。"
                 f"比較可能な版に変わるまで発行不可。変更後に -PR {pr} -PlanOnly で再照会")
     return ("履歴を保全し、通信・読取権限・利用制限・応答を確認。"
@@ -253,9 +253,9 @@ def decide(result, root, history, revoke):
     if result["approval"] not in ("未登録", "不一致", "失効", "有効"):
         return hold(result, "履歴照合不能。ガイドの復旧手順を確認")
     base = result.get("base_diff", {})
-    recovery = result["next"] if base.get("status") == "比較不能" else None
-    if not revoke and recovery:
-        return hold(result, "base 側の比較不能・" + base["reason"], recovery)
+    base_incomplete = base.get("status") == "比較不能"
+    if not revoke and base_incomplete:
+        return hold(result, "base 側の比較不能・" + base["reason"], result["next"])
     owner = reviews.current_user()
     if not owner:
         return hold(result, "本人不明。Windows アカウントの取得を確認")
@@ -312,7 +312,8 @@ def decide(result, root, history, revoke):
         raise reviews.Stale
     if fresh["query_ok"] != result["query_ok"] or any(
             fresh.get(k) != result.get(k) for k in ("additional_diff", "base_diff")):
-        result["query_ok"] = False
+        result.update(query_ok=False, holds=fresh["holds"], base_diff=fresh["base_diff"],
+                      additional_diff=fresh["additional_diff"])
         return hold(result, "追加差分または base 側の比較結果が変化。判断を破棄",
                     fresh["next"] if not fresh["query_ok"] else None)
 
@@ -327,7 +328,8 @@ def decide(result, root, history, revoke):
     result.update(approved_at=record["approved_at"],
                   revoked_at=record["revoked_at"], reason="再照合・保存・読戻し完了")
     if revoke:
-        result.update(decision="撤回", approval="失効", next=recovery or "再承認する場合は -ReviewAndRun")
+        result.update(decision="撤回", approval="失効",
+                      next=base_recovery(pr, base) if base_incomplete else "再承認する場合は -ReviewAndRun")
     else:
         result.update(decision="発行", approval="有効", next="状態は -PlanOnly、撤回は -RevokeReview")
     return 0
