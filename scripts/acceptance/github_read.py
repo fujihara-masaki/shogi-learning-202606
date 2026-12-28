@@ -155,12 +155,16 @@ def compare(old, new):
     if old == new:
         return {"status": "変更なし", "files": []}
     url = reference(old, new)
+    cause = "fetch"
     try:
         data, _ = get(f"/compare/{old}...{new}")
+        cause = "response"
         require(sha(field(data, "base_commit", dict)) == old, "比較元不一致")
-        require(field(data, "status") == "ahead"
-                and sha(field(data, "merge_base_commit", dict)) == old,
-                "履歴書換え等で祖先関係なし")
+        status = field(data, "status")
+        require(status in ("ahead", "behind", "diverged"))
+        if status != "ahead" or sha(field(data, "merge_base_commit", dict)) != old:
+            return {"status": "比較不能", "cause": "ancestry", "url": url,
+                    "reason": "履歴書換え等で祖先関係なし"}
         commits = field(data, "commits", list)
         total = field(data, "total_commits", int)
         # Without pagination GitHub returns at most 250 commits, ending at new.
@@ -168,7 +172,9 @@ def compare(old, new):
                 and len(commits) == min(total, 250) and sha(commits[-1]) == new,
                 "比較先またはコミット件数不一致")
         files = changes(field(data, "files", list))
-        require(len(files) < 300, "compare API 上限（300件）で完全性不明")
+        if len(files) >= 300:
+            return {"status": "比較不能", "cause": "file_limit", "url": url,
+                    "reason": "compare API 上限（300件）で完全性不明"}
         return {"status": "確定", "url": url, "files": files}
     except Unavailable as exc:
-        return {"status": "比較不能", "reason": str(exc), "url": url}
+        return {"status": "比較不能", "cause": cause, "reason": str(exc), "url": url}

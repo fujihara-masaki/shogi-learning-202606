@@ -52,6 +52,14 @@ def initial_result(pr):
     }
 
 
+def base_recovery(pr, diff):
+    if diff["cause"] in ("file_limit", "ancestry"):
+        return ("履歴を保全し、base 側の固定 URL で両版を確認。撤回や同条件の再試行では解消しません。"
+                f"比較可能な版に変わるまで発行不可。変更後に -PR {pr} -PlanOnly で再照会")
+    return ("履歴を保全し、通信・読取権限・利用制限・応答を確認。"
+            f"復旧後に -PR {pr} -PlanOnly で再取得し、base 側の比較が確定するまで発行保留")
+
+
 def inquire(pr, root, captured=None):
     result = initial_result(pr)
     holds = result["holds"]
@@ -110,11 +118,15 @@ def inquire(pr, root, captured=None):
             record, {**snapshot, "tree": result["tree"]}, result["plan"]["scope"])
         result.update(review_id=record["review_id"], additional_diff=extra,
                       base_diff=base, differences=differences)
-        if "比較不能" in (extra["status"], base["status"]):
-            result["query_ok"] = False
-            holds.append("比較不能・全差分の再確認が必要")
         if status in ("不一致", "失効"):
             result["next"] = "全差分と変更条件を再確認・再承認が必要（-ReviewAndRun）"
+        if extra["status"] == "比較不能":
+            result["query_ok"] = False
+            holds.append("比較不能・全差分の再確認が必要")
+        if base["status"] == "比較不能":
+            result["query_ok"] = False
+            holds.append("base 側の比較不能・発行保留（" + base["reason"] + "）")
+            result["next"] = base_recovery(pr, base)
     if snapshot["state"] != "open":
         result["next"] = "試験に進まず終了。対象はオープン PR の head のみ"
     elif status == "未登録":
@@ -217,9 +229,11 @@ def report_lines(r):
         yield "機能別の対応未登録  " + ", ".join(plan["unregistered"])
 
 
-def hold(result, reason):
+def hold(result, reason, next_step=None):
     result.update(decision="保留", reason=reason)
-    if result["current"] and result["snapshot"]["state"] == "open":
+    if next_step:
+        result["next"] = next_step
+    elif result["current"] and result["snapshot"]["state"] == "open":
         result["next"] = "履歴・権限と最新の版を -PlanOnly で確認し、再操作"
     return 2
 
@@ -238,8 +252,10 @@ def decide(result, root, history, revoke):
         return hold(result, "閉鎖・マージ済み PR は承認操作の対象外")
     if result["approval"] not in ("未登録", "不一致", "失効", "有効"):
         return hold(result, "履歴照合不能。ガイドの復旧手順を確認")
-    if not revoke and result.get("base_diff", {}).get("status") == "比較不能":
-        return hold(result, "base 側の差分を確認できません")
+    base = result.get("base_diff", {})
+    recovery = result["next"] if base.get("status") == "比較不能" else None
+    if not revoke and recovery:
+        return hold(result, "base 側の比較不能・" + base["reason"], recovery)
     owner = reviews.current_user()
     if not owner:
         return hold(result, "本人不明。Windows アカウントの取得を確認")
@@ -297,7 +313,8 @@ def decide(result, root, history, revoke):
     if fresh["query_ok"] != result["query_ok"] or any(
             fresh.get(k) != result.get(k) for k in ("additional_diff", "base_diff")):
         result["query_ok"] = False
-        return hold(result, "追加差分または base 側の比較結果が変化。判断を破棄")
+        return hold(result, "追加差分または base 側の比較結果が変化。判断を破棄",
+                    fresh["next"] if not fresh["query_ok"] else None)
 
     if revoke:
         record = dict(selected, revoked_at=reviews.utc_now())
@@ -310,7 +327,7 @@ def decide(result, root, history, revoke):
     result.update(approved_at=record["approved_at"],
                   revoked_at=record["revoked_at"], reason="再照合・保存・読戻し完了")
     if revoke:
-        result.update(decision="撤回", approval="失効", next="再承認する場合は -ReviewAndRun")
+        result.update(decision="撤回", approval="失効", next=recovery or "再承認する場合は -ReviewAndRun")
     else:
         result.update(decision="発行", approval="有効", next="状態は -PlanOnly、撤回は -RevokeReview")
     return 0

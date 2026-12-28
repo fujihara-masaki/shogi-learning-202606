@@ -47,7 +47,7 @@ class ReviewTests(FixedResponses):
             prompt.assert_called_once()
             self.assertIn("表示した", prompt.call_args.args[0])
             self.assertIn("自動試験なし", prompt.call_args.args[0])
-        if decision == "再利用" or not interactive:
+        if decision == "再利用" or not interactive or data["reason"].startswith("base 側の比較不能"):
             prompt.assert_not_called()
         return data
 
@@ -198,6 +198,70 @@ class ReviewTests(FixedResponses):
         self.assertEqual(data["additional_diff"]["status"], "比較不能")
         self.assertEqual(len(data["files"]), 10)
         self.assertEqual(self.query()["approval"], "有効")
+
+    def base_change(self, count):
+        self.put(review())
+        new_base = "2" * 40
+        self.pr = pull(base=new_base)
+        data = comparison(BASE, new_base, self.many(count))
+        self.deltas[BASE, new_base] = data
+        return data
+
+    def test_base_299_allows_approval_and_reissue(self):
+        self.base_change(299)
+        data = self.perform("発行")
+        self.assertEqual(len(data["base_diff"]["files"]), 299)
+        self.assertEqual(len(data["files"]), 10)
+        self.perform("撤回", option=REVOKE, answer="r")
+        self.assertNotEqual(data["review_id"], self.perform("発行")["review_id"])
+
+    def check_persistent_base_hold(self, cause, reason):
+        initial, text, md = self.saved_query(expected_code=2)
+        self.assertEqual(initial["base_diff"]["cause"], cause)
+        self.assertEqual(len(initial["files"]), 10)
+        for report in (text, md):
+            self.assertIn(reason, report)
+            self.assertIn("履歴を保全", report)
+            self.assertIn("同条件の再試行では解消しません", report)
+            self.assertNotIn("再承認が必要", report)
+        for action in ("保留", "撤回", "保留"):
+            if action == "撤回":
+                data = self.perform(action, option=REVOKE, answer="r")
+            else:
+                data = self.perform(action, 2)
+            self.assertEqual(data["next"], initial["next"])
+            self.assertIn("発行不可", data["next"])
+        original, = self.records()
+        self.assertEqual(original["review_id"], "R1")
+        self.assertTrue(original["revoked_at"])
+        self.assertEqual(self.saved_query(expected_code=2)[0]["approval"], "失効")
+
+    def test_base_300_still_held_after_revocation(self):
+        self.base_change(300)
+        self.check_persistent_base_hold("file_limit", "300件")
+
+    def test_base_without_ancestry_still_held_after_revocation(self):
+        self.base_change(2)["status"] = "diverged"
+        self.check_persistent_base_hold("ancestry", "祖先関係なし")
+
+    def test_temporary_base_outage_recovers_without_resetting_history(self):
+        self.base_change(1)
+
+        def offline(path):
+            if path.startswith("/compare/"):
+                raise github.Unavailable("通信障害")
+            return self.get(path)
+
+        self.api.side_effect = offline
+        held = self.perform("保留", 2)
+        self.assertEqual(held["base_diff"]["cause"], "fetch")
+        self.assertIn("通信障害", held["reason"])
+        self.assertIn("復旧後に -PR 92 -PlanOnly", held["next"])
+        self.assertEqual(self.records(), [review()])
+        self.api.side_effect = self.get
+        self.assertEqual(self.saved_query()[0]["base_diff"]["status"], "確定")
+        self.perform("発行")
+        self.assertIn(review(), self.records())
 
     def test_unconfirmed_base_and_changed_comparison_hold(self):
         self.put(review())
