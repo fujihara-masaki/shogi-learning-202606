@@ -71,6 +71,24 @@ def comparison(old, new, files):
     }
 
 
+def pr92_responses(pr, files):
+    head = pr["head"]["sha"]
+    return {
+        "/pulls/92": pr,
+        f"/git/commits/{head}": {"sha": head, "tree": {"sha": TREES[head]}},
+        "/pulls/92/files?per_page=100&page=1": files,
+    }
+
+
+def install_pr92_responses(program, pr, files):
+    """Replace only the HTTP boundary in a disposable copy of the CLI."""
+    program.write_text(
+        "import github_read\n"
+        f"responses = {pr92_responses(pr, files)!r}\n"
+        "github_read.get = lambda path: (responses[path], '')\n"
+        + program.read_text(encoding="utf-8"), encoding="utf-8")
+
+
 def review(head=FINAL):
     return {
         "schema": "local-review-v1", "review_id": "R1", "user_id": USER,
@@ -545,22 +563,11 @@ class InquiryTests(FixedResponses):
         self.check_entry("ps1")
 
     def check_entry(self, launcher):
-        # Replace only the HTTP boundary in a disposable tool copy. There is
-        # deliberately no test switch or configurable API URL in the real CLI.
         scripts = self.local / "管理 用" / "scripts"
         ignore = shutil.ignore_patterns("*.ps1") if launcher == "cmd" else None
         shutil.copytree(SCRIPTS, scripts, ignore=ignore)
         program = scripts / "acceptance" / "__main__.py"
-        responses = {
-            "/pulls/92": self.pr,
-            f"/git/commits/{FINAL}": {"sha": FINAL, "tree": {"sha": TREES[FINAL]}},
-            "/pulls/92/files?per_page=100&page=1": self.files,
-        }
-        program.write_text(
-            "import github_read\n"
-            f"responses = {responses!r}\n"
-            "github_read.get = lambda path: (responses[path], '')\n"
-            + program.read_text(encoding="utf-8"), encoding="utf-8")
+        install_pr92_responses(program, self.pr, self.files)
         env = dict(os.environ, SHOGI_AT_PYTHON=sys.executable)
         cwd = self.local / "通常 環境"
         cwd.mkdir()

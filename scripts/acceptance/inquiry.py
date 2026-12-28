@@ -3,6 +3,7 @@ import json
 import os
 import re
 import sys
+import tempfile
 import time
 import uuid
 from datetime import UTC, datetime
@@ -53,9 +54,14 @@ def initial_result(pr):
 
 
 def base_recovery(pr, diff):
-    if diff.get("cause") in ("file_limit", "ancestry"):
-        return ("履歴を保全し、base 側の固定 URL で両版を確認。撤回や同条件の再試行では解消しません。"
-                f"比較可能な版に変わるまで発行不可。変更後に -PR {pr} -PlanOnly で再照会")
+    cause = diff.get("cause")
+    if cause in ("file_limit", "ancestry"):
+        check = ("一覧が途中で切れた可能性があります。Git で両版の全ファイルの差分を確認"
+                 if cause == "file_limit" else
+                 "共通祖先からの差分だけでは不十分です。マージ先や履歴の書換えを確認")
+        return (f"履歴を保全し、base 側の固定 URL で新旧の SHA を確認。{check}してください。"
+                "撤回や同条件の再試行では解消しません。手動確認だけでは発行不可。"
+                f"比較可能な版に変わったら -PR {pr} -PlanOnly で再照会")
     return ("履歴を保全し、通信・読取権限・利用制限・応答を確認。"
             f"復旧後に -PR {pr} -PlanOnly で再取得し、base 側の比較が確定するまで発行保留")
 
@@ -338,14 +344,14 @@ def decide(result, root, history, revoke):
 def save(root, result, text):
     runs = storage.area(root, "runs", create=True)
     directory = runs / result["id"]
-    directory.mkdir(mode=0o700)
-    for name, content in (
-        ("result.md", "".join("    " + line + "\n" for line in text.splitlines())),
-        ("result.json", json.dumps(result, ensure_ascii=False, indent=2) + "\n"),
-    ):
-        temp = directory / (name + ".tmp")
-        temp.write_text(content, encoding="utf-8")
-        temp.replace(directory / name)
+    # Publish the pair together. Neither file alone is a complete inquiry result.
+    with tempfile.TemporaryDirectory(dir=runs, prefix=".tmp-") as staging:
+        pending = Path(staging)
+        markdown = "".join("    " + line + "\n" for line in text.splitlines())
+        (pending / "result.md").write_text(markdown, encoding="utf-8")
+        (pending / "result.json").write_text(
+            json.dumps(result, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        pending.replace(directory)
     return directory
 
 

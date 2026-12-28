@@ -1,21 +1,36 @@
 """Exercise the same inquiry and publication path with an isolated HTTP boundary."""
+import io
 import json
 import os
 import unittest
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
+from contextlib import redirect_stdout
 from copy import deepcopy
+from multiprocessing import get_context
 from pathlib import Path
 from threading import Barrier
 from unittest.mock import patch
 
 from test_inquiry import (BASE, FILES, FINAL, MERGE, OLD, TREES, USER, FixedResponses,
-                          comparison, github, inquiry, pull, review, reviews)
+                          comparison, github, inquiry, pr92_responses, pull, review, reviews)
 import plan
 import storage
 
 ISSUE = "-ReviewAndRun"
 REVOKE = "-RevokeReview"
 SECOND = "2026-01-01T01:02:03Z"
+
+
+def revoke_fixture(local):
+    """Run the other terminal with its own interpreter and fixed HTTP responses."""
+    responses = pr92_responses(pull(), FILES)
+    with patch.dict(os.environ, LOCALAPPDATA=str(local)), \
+            patch.object(github, "get", lambda path: (responses[path], "")), \
+            patch.object(reviews, "SCHEMA", "fixture-review-v1"), \
+            patch.object(reviews, "current_user", return_value=USER), \
+            patch.object(inquiry, "interactive", return_value=True), \
+            patch("builtins.input", return_value="r"), redirect_stdout(io.StringIO()) as output:
+        return inquiry.main(["-PR", "92", REVOKE]), output.getvalue()
 
 
 class ReviewTests(FixedResponses):
@@ -65,10 +80,12 @@ class ReviewTests(FixedResponses):
             nonlocal requests
             requests += 1
             if requests == 2:
+                history_read.assert_called_once_with(self.root, pr)
                 action()
             return pull_pr(pr)
 
-        with patch.object(github, "pull", side_effect=respond):
+        with patch.object(reviews, "previous", wraps=reviews.previous) as history_read, \
+                patch.object(github, "pull", side_effect=respond):
             rc, text = self.run_cli("-PR", "92", *options)
         self.assertGreaterEqual(requests, 2)
         self.assertEqual(rc, 2, text)
@@ -100,6 +117,29 @@ class ReviewTests(FixedResponses):
                 data, _, _ = self.saved_query()
                 self.assertEqual(data["approval"], "失効")
                 self.assertTrue(data["previous"]["revoked_at"])
+
+    @patch.object(reviews, "SCHEMA", "fixture-review-v1")
+    def test_revoke_in_another_process_before_final_pull(self):
+        with ProcessPoolExecutor(max_workers=1, mp_context=get_context("spawn")) as worker:
+            for options in ((), ("-PlanOnly",)):
+                with self.subTest(options=options):
+                    issued = self.perform("発行")
+
+                    def revoke():
+                        code, text = worker.submit(revoke_fixture, self.local).result(timeout=30)
+                        self.assertEqual(code, 0, text)
+                        self.assertIn("操作 撤回  レビューID " + issued["review_id"], text)
+
+                    self.during_last_pull(revoke, *options)
+                    data, _, _ = self.saved_query()
+                    self.assertEqual(data["review_id"], issued["review_id"])
+                    self.assertEqual(data["approval"], "失効")
+
+    def test_older_record_changed_before_final_pull(self):
+        self.put(review(OLD))
+        self.put(dict(review(), review_id="R2", approved_at=SECOND))
+        self.during_last_pull(lambda: self.put(dict(review(OLD), revoked_at=SECOND)), "-PlanOnly")
+        self.assertEqual(self.query()["review_id"], "R2")
 
     def test_pending_before_final_pull(self):
         path = self.put(review())
@@ -217,12 +257,21 @@ class ReviewTests(FixedResponses):
         self.assertEqual(len(data["files"]), 10)
         self.assertNotEqual(data["review_id"], "R1")
 
-    def check_persistent_base_hold(self, cause, reason):
+    def test_base_299_allows_new_version_without_revocation(self):
+        self.base_change(299)
+        issued = self.perform("発行")
+        self.assertEqual(len(issued["base_diff"]["files"]), 299)
+        self.assertIn(review(), self.records())
+        self.assertEqual(self.perform("再利用", interactive=False)["review_id"], issued["review_id"])
+
+    def check_persistent_base_hold(self, cause, reason, instruction):
         initial, text, md = self.saved_query(expected_code=2)
         self.assertEqual(initial["base_diff"]["cause"], cause)
         self.assertEqual(len(initial["files"]), 10)
-        for report in (text, md):
+        for report in (text, md, initial["base_diff"]["reason"]):
             self.assertIn(reason, report)
+        for report in (text, md, initial["next"]):
+            self.assertIn(instruction, report)
             self.assertIn("履歴を保全", report)
             self.assertIn("同条件の再試行では解消しません", report)
             self.assertNotIn("再承認が必要", report)
@@ -240,11 +289,11 @@ class ReviewTests(FixedResponses):
 
     def test_base_300_still_held_after_revocation(self):
         self.base_change(300)
-        self.check_persistent_base_hold("file_limit", "300件")
+        self.check_persistent_base_hold("file_limit", "300件", "全ファイル")
 
     def test_base_without_ancestry_still_held_after_revocation(self):
         self.base_change(2)["status"] = "diverged"
-        self.check_persistent_base_hold("ancestry", "祖先関係なし")
+        self.check_persistent_base_hold("ancestry", "祖先関係なし", "共通祖先")
 
     def test_temporary_base_outage_recovers_without_resetting_history(self):
         self.base_change(1)
@@ -376,17 +425,20 @@ class ReviewTests(FixedResponses):
         self.perform("保留", 2)
 
     def fail_result_only(self, option, answer, filename):
-        replace = Path.replace
+        runs = self.root / "runs"
+        before = set(runs.glob("*"))
+        write = Path.write_text
 
-        def fail(path, target):
-            if target.name == filename and target.parent.parent == self.root / "runs":
+        def fail(path, *args, **kwargs):
+            if path.name == filename and path.parent.parent == runs:
                 raise PermissionError
-            return replace(path, target)
+            return write(path, *args, **kwargs)
 
         with patch.object(inquiry, "interactive", return_value=True), \
-                patch("builtins.input", return_value=answer), patch.object(Path, "replace", fail):
+                patch("builtins.input", return_value=answer), patch.object(Path, "write_text", fail):
             code, text = self.run_cli("-PR", "92", option)
-        self.assertEqual(code, 7)
+        self.assertEqual(code, 7, text)
+        self.assertEqual(set(runs.glob("*")), before)
         self.assertNotIn("記録未確定", text)
         last = text.splitlines()[-1]
         self.assertIn("照会結果の保存に失敗", last)
