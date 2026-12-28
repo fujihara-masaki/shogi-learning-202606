@@ -43,6 +43,13 @@ class SetupTests(unittest.TestCase):
         self.assertEqual(self.path.read_text(encoding="utf-8").strip(), str(self.python))
         self.assertFalse((self.path.parent / "reviews").exists())
 
+    def test_reports_resolved_setting_location(self):
+        redirected = self.local / "LocalCache" / "ShogiAT" / "python.txt"
+        with patch.object(Path, "resolve", return_value=redirected):
+            code, output = self.configure("y")
+        self.assertEqual(code, 0)
+        self.assertIn(str(redirected), output)
+
     def test_invalid_missing_and_alias(self):
         alias = self.local / "WindowsApps" / "python.exe"
         alias.parent.mkdir()
@@ -112,3 +119,96 @@ class WindowsSettingsTests(unittest.TestCase):
         run(3, "-ShowPython")
         env["SHOGI_AT_PYTHON"] = sys.executable
         run(0, "-ShowPython")
+
+
+class ProjectVenvTests(unittest.TestCase):
+    def setUp(self):
+        import venv
+
+        self.local = Path(self.enterContext(tempfile.TemporaryDirectory(prefix="AT1b ")))
+        self.project = self.local / "信頼済み プロジェクト"
+        folder = self.project / "backend" / ".venv"
+        venv.EnvBuilder(with_pip=False).create(folder)
+        self.python = folder / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
+        self.setting = self.local / "ShogiAT" / "python.txt"
+        self.env = dict(os.environ, LOCALAPPDATA=str(self.local))
+        for name in ("SHOGI_AT_PYTHON", "atPython", "ATPYTHON", "VIRTUAL_ENV"):
+            self.env.pop(name, None)
+        self.tool = self.local / "scripts" / "acceptance"
+        shutil.copytree(SCRIPTS / "acceptance", self.tool)
+        # Only the child Python's confirmation and Store base are simulated.
+        # The executable, venv, settings file and each process launch are real.
+        program = self.tool / "__main__.py"
+        program.write_text(
+            "import sys, builtins\n"
+            f"sys._base_executable = {str(self.local / 'WindowsApps' / 'python.exe')!r}\n"
+            "sys.stdout.reconfigure(encoding='utf-8')\n"
+            "if sys.argv[1:] == ['-SetupPython']:\n"
+            "    sys.stdin.isatty = sys.stdout.isatty = lambda: True\n"
+            "    builtins.input = lambda _: 'y'\n"
+            + program.read_text(encoding="utf-8"), encoding="utf-8")
+        self.assertFalse(self.setting.exists())
+
+    def launch(self, args, expected=0, **kwargs):
+        proc = subprocess.run(args, env=self.env, cwd=self.local, capture_output=True,
+                              timeout=30, **kwargs)
+        self.assertEqual(proc.returncode, expected, (proc.stdout, proc.stderr))
+        return proc
+
+    def check_selected(self, proc):
+        self.assertIn(f"Python {sys.version.split()[0]}  {self.python}".encode(), proc.stdout)
+        self.assertEqual(self.setting.read_text(encoding="utf-8").strip(), str(self.python))
+        self.assertFalse((self.local / "ShogiAT" / "reviews").exists())
+
+    def test_venv_python_save_and_fresh_process(self):
+        # Portable Python-side check only. Windows tests below use the launchers.
+        def run(executable, mode):
+            return self.launch([executable, "-I", "-S", "-B", self.tool, mode])
+        self.check_selected(run(self.python, "-SetupPython"))
+        saved = self.setting.read_text(encoding="utf-8").strip()
+        self.check_selected(run(saved, "-ShowPython"))
+
+    def setup_from_root(self, expected=0):
+        shutil.copy2(SCRIPTS / "acceptance.cmd", self.tool.parent)
+        # Two real SET /P prompts. Use a seekable CRLF file and an isolated
+        # Japanese console so the caller's console code page never changes.
+        answers = f"{self.project}\r\n1\r\n"
+        (self.local / "answers.txt").write_bytes(answers.encode("cp932"))
+        (self.local / "setup.cmd").write_bytes(
+            b'@"%SystemRoot%\\System32\\chcp.com" 932 >nul || exit /b 90\r\n'
+            b'@scripts\\acceptance.cmd -SetupPython <answers.txt\r\n')
+        startup = subprocess.STARTUPINFO()
+        startup.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+        return self.launch([os.environ["ComSpec"], "/d", "/c", "setup.cmd"], expected,
+                           startupinfo=startup, creationflags=subprocess.CREATE_NEW_CONSOLE)
+
+    @unittest.skipUnless(os.name == "nt", "Windows cmd.exe required")
+    def test_windows_cmd_trusted_root_then_fresh_cmd(self):
+        self.check_selected(self.setup_from_root())
+        proc = self.launch([os.environ["ComSpec"], "/d", "/c", r"scripts\acceptance.cmd", "-ShowPython"])
+        self.assertIn(b"Source: python.txt", proc.stdout)
+        self.check_selected(proc)
+
+    @unittest.skipUnless(os.name == "nt", "Windows PowerShell 5.1 required")
+    def test_windows_ps1_reuses_same_root_selection_as_cmd(self):
+        self.check_selected(self.setup_from_root())
+        shutil.copy2(SCRIPTS / "acceptance.ps1", self.tool.parent)
+        for entry in ([os.environ["ComSpec"], "/d", "/c", r"scripts\acceptance.cmd"],
+                      ["powershell.exe", "-NoProfile", "-NonInteractive", "-File",
+                       r"scripts\acceptance.ps1"]):
+            proc = self.launch([*entry, "-ShowPython"])
+            self.assertIn(b"Source: python.txt", proc.stdout)
+            self.check_selected(proc)
+
+    @unittest.skipUnless(os.name == "nt", "Windows cmd.exe required")
+    def test_windows_cmd_detects_redirected_store_setting(self):
+        private = self.local / "LocalCache"
+        private.mkdir()
+        program = self.tool / "__main__.py"
+        program.write_text(f"import os\nos.environ['LOCALAPPDATA'] = {str(private)!r}\n"
+                           + program.read_text(encoding="utf-8"), encoding="utf-8")
+        proc = self.setup_from_root(expected=7)
+        self.assertIn(b"Launcher file:", proc.stderr)
+        self.assertIn(b"Store redirection", proc.stderr)
+        self.assertTrue((private / "ShogiAT" / "python.txt").is_file())
+        self.assertFalse(self.setting.exists())

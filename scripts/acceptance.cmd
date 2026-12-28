@@ -27,7 +27,8 @@ if defined SHOGI_AT_PYTHON (
     set "atPython=!saved!"
 )
 if not defined atPython (
-    echo No usable Python setting. 1>&2
+    echo No usable Python setting at "!atFile!". 1>&2
+    echo Compare this location with the path printed by Python before repeating setup. 1>&2
     goto missing
 )
 call :check
@@ -140,9 +141,25 @@ call :check
 if errorlevel 1 goto missing
 "!atPython!" -I -S -B "!atTool!" -SetupPython
 set "rc=!errorlevel!"
-for %%C in (0 2 3 5 7) do if "!rc!"=="%%C" exit /b %%C
+if "!rc!"=="0" goto verifySetting
+for %%C in (2 3 5 7) do if "!rc!"=="%%C" exit /b %%C
 echo Could not start the selected Python. 1>&2
 goto missing
+
+:verifySetting
+rem Store Python can write to a different location from the one visible to cmd.
+setlocal DisableDelayedExpansion
+set "saved="
+call :load
+setlocal EnableDelayedExpansion
+if /i "!saved!"=="!atPython!" (
+    echo Launcher verified: !atFile!
+    exit /b 0
+)
+echo Python saved the setting, but the launcher could not read the same value. 1>&2
+echo Launcher file: !atFile! 1>&2
+echo Check Store redirection and permissions before repeating setup. 1>&2
+exit /b 7
 
 :invalidPick
 echo Invalid candidate number or path. Use a full path outside WindowsApps. 1>&2

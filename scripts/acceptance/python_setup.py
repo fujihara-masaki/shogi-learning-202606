@@ -53,5 +53,7 @@ def configure(save):
     except (OSError, ValueError):
         print(r"設定保存失敗。保存先と権限を確認し .\scripts\acceptance.cmd -SetupPython で再設定")
         return 7
-    print("保存しました。新しい端末で -ShowPython を確認してください。")
+    # realpath can expose a Store package's redirected LocalCache path.
+    print(f"Python から見た保存先  {path.resolve()}")
+    print("新しい端末で -ShowPython を確認してください。")
     return 0
