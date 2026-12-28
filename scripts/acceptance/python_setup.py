@@ -7,6 +7,20 @@ from pathlib import Path
 import storage
 
 
+def show_location(path):
+    # The Store runtime may resolve the launcher's path to a private LocalCache.
+    if not path.is_absolute():
+        print("Python から見た保存先は不明です。LOCALAPPDATA を確認してください。")
+        return
+    try:
+        location = path.resolve(strict=True)
+    except FileNotFoundError:
+        location = f"{path}（ファイルなし）"
+    except (OSError, RuntimeError, ValueError):
+        location = f"{path}（実際の保存先を確認できません）"
+    print(f"Python から見た保存先  {location}")
+
+
 def configure(save):
     # Preserve the exact launcher path even if Windows redirects a venv to a Store runtime.
     selected = Path(os.environ.get("atPython", sys.executable))
@@ -20,13 +34,13 @@ def configure(save):
         print(r"Python の実体を確認できません。.\scripts\acceptance.cmd -SetupPython で再設定")
         return 3
     print(f"Python {sys.version.split()[0]}  {selected}")
+    root = Path(os.environ.get("LOCALAPPDATA", "")) / "ShogiAT"
+    path = root / "python.txt"
     if not save:
+        show_location(path)
         return 0
     if os.environ.get("SHOGI_AT_PYTHON"):
         print("SHOGI_AT_PYTHON の明示指定がある間は保存値より優先されます。")
-    local = Path(os.environ.get("LOCALAPPDATA", ""))
-    root = local / "ShogiAT"
-    path = root / "python.txt"
     try:
         if not sys.stdin.isatty() or not sys.stdout.isatty():
             print("対話端末で設定してください。保存値は変更しません。")
@@ -53,7 +67,6 @@ def configure(save):
     except (OSError, ValueError):
         print(r"設定保存失敗。保存先と権限を確認し .\scripts\acceptance.cmd -SetupPython で再設定")
         return 7
-    # realpath can expose a Store package's redirected LocalCache path.
-    print(f"Python から見た保存先  {path.resolve()}")
+    show_location(path)
     print("新しい端末で -ShowPython を確認してください。")
     return 0

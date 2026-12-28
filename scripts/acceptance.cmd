@@ -31,12 +31,15 @@ if not defined atPython (
     echo Compare this location with the path printed by Python before repeating setup. 1>&2
     goto missing
 )
-call :check
-if errorlevel 1 goto missing
 if "!first!"=="-ShowPython" (
     if defined second goto usage
     if defined third goto usage
     echo Source: !source!
+    echo Launcher file: !atFile!
+)
+call :check
+if errorlevel 1 goto missing
+if "!first!"=="-ShowPython" (
     "!atPython!" -I -S -B "!atTool!" -ShowPython
 ) else if defined third (
     "!atPython!" -I -S -B "!atTool!" "!first!" "!second!" "!third!"

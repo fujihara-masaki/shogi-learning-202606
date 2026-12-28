@@ -1,5 +1,6 @@
 """No candidate discovery from PATH or the directory under review."""
 import io
+import json
 import os
 import shutil
 import subprocess
@@ -13,6 +14,7 @@ from unittest.mock import patch
 SCRIPTS = Path(__file__).resolve().parents[2] / "scripts"
 sys.path.insert(0, str(SCRIPTS / "acceptance"))
 import python_setup
+from test_inquiry import FILES, install_pr92_responses, pull
 
 
 class SetupTests(unittest.TestCase):
@@ -49,6 +51,24 @@ class SetupTests(unittest.TestCase):
             code, output = self.configure("y")
         self.assertEqual(code, 0)
         self.assertIn(str(redirected), output)
+
+    def test_show_python_can_diagnose_redirection_without_saving(self):
+        redirected = self.local / "LocalCache" / "ShogiAT" / "python.txt"
+        with patch.dict(os.environ, SHOGI_AT_PYTHON=str(self.python)), \
+                patch.object(Path, "resolve", return_value=redirected), \
+                redirect_stdout(io.StringIO()) as output:
+            self.assertEqual(python_setup.configure(False), 0)
+        self.assertIn(str(redirected), output.getvalue())
+        self.assertFalse(self.path.parent.exists())
+
+    def test_show_python_distinguishes_missing_and_unreadable_setting(self):
+        for error, expected in ((FileNotFoundError, "ファイルなし"), (PermissionError, "確認できません")):
+            with self.subTest(error=error), patch.object(Path, "resolve", side_effect=error), \
+                    redirect_stdout(io.StringIO()) as output:
+                self.assertEqual(python_setup.configure(False), 0)
+                self.assertIn(str(self.path), output.getvalue())
+                self.assertIn(expected, output.getvalue())
+                self.assertFalse(self.path.parent.exists())
 
     def test_invalid_missing_and_alias(self):
         alias = self.local / "WindowsApps" / "python.exe"
@@ -157,8 +177,28 @@ class ProjectVenvTests(unittest.TestCase):
 
     def check_selected(self, proc):
         self.assertIn(f"Python {sys.version.split()[0]}  {self.python}".encode(), proc.stdout)
+        self.assertIn(f"Python から見た保存先  {self.setting.resolve()}".encode(), proc.stdout)
         self.assertEqual(self.setting.read_text(encoding="utf-8").strip(), str(self.python))
         self.assertFalse((self.local / "ShogiAT" / "reviews").exists())
+
+    def check_inquiries(self, entry):
+        summaries = []
+        runs = self.setting.parent / "runs"
+        for options, code in (([], 0), (["-PlanOnly"], 0),
+                              (["-ReviewAndRun"], 2), (["-RevokeReview"], 2)):
+            before = set(runs.glob("*"))
+            self.launch([*entry, "-PR", "92", *options], expected=code, input=b"")
+            directory, = set(runs.glob("*")) - before
+            result = json.loads((directory / "result.json").read_text(encoding="utf-8"))
+            self.assertEqual(result["exit_code"], code)
+            self.assertEqual(result["decision"], "照会" if code == 0 else "保留")
+            self.assertEqual(result["approval"], "未登録")
+            self.assertEqual(result["stop"], "起動なし")
+            self.assertEqual(result["acceptance"], "未判定")
+            self.assertFalse(result["automatic_tests"] or result["execution_allowed"])
+            summaries.append((result["mode"], result["decision"], result["reason"], result["next"]))
+        self.assertFalse((self.setting.parent / "reviews").exists())
+        return summaries
 
     def test_venv_python_save_and_fresh_process(self):
         # Portable Python-side check only. Windows tests below use the launchers.
@@ -167,6 +207,12 @@ class ProjectVenvTests(unittest.TestCase):
         self.check_selected(run(self.python, "-SetupPython"))
         saved = self.setting.read_text(encoding="utf-8").strip()
         self.check_selected(run(saved, "-ShowPython"))
+
+    def test_venv_python_all_modes_offline(self):
+        self.check_selected(self.launch([self.python, "-I", "-S", "-B", self.tool, "-SetupPython"]))
+        install_pr92_responses(self.tool / "__main__.py", pull(), FILES)
+        saved = self.setting.read_text(encoding="utf-8").strip()
+        self.check_inquiries([saved, "-I", "-S", "-B", self.tool])
 
     def setup_from_root(self, expected=0):
         shutil.copy2(SCRIPTS / "acceptance.cmd", self.tool.parent)
@@ -185,20 +231,30 @@ class ProjectVenvTests(unittest.TestCase):
     @unittest.skipUnless(os.name == "nt", "Windows cmd.exe required")
     def test_windows_cmd_trusted_root_then_fresh_cmd(self):
         self.check_selected(self.setup_from_root())
-        proc = self.launch([os.environ["ComSpec"], "/d", "/c", r"scripts\acceptance.cmd", "-ShowPython"])
+        entry = [os.environ["ComSpec"], "/d", "/c", r"scripts\acceptance.cmd"]
+        proc = self.launch([*entry, "-ShowPython"])
         self.assertIn(b"Source: python.txt", proc.stdout)
         self.check_selected(proc)
+        self.launch([*entry, "-SetupPython"], expected=2, input=b"\r\n")
+        self.check_selected(self.launch([*entry, "-ShowPython"]))
 
     @unittest.skipUnless(os.name == "nt", "Windows PowerShell 5.1 required")
     def test_windows_ps1_reuses_same_root_selection_as_cmd(self):
         self.check_selected(self.setup_from_root())
         shutil.copy2(SCRIPTS / "acceptance.ps1", self.tool.parent)
+        install_pr92_responses(self.tool / "__main__.py", pull(), FILES)
+        decisions = []
         for entry in ([os.environ["ComSpec"], "/d", "/c", r"scripts\acceptance.cmd"],
                       ["powershell.exe", "-NoProfile", "-NonInteractive", "-File",
                        r"scripts\acceptance.ps1"]):
+            with patch.dict(self.env, SHOGI_AT_PYTHON=str(self.local / "WindowsApps" / "python.exe")):
+                self.launch([*entry, "-ShowPython"], expected=3)
             proc = self.launch([*entry, "-ShowPython"])
             self.assertIn(b"Source: python.txt", proc.stdout)
+            self.assertIn(b"Launcher file:", proc.stdout)
             self.check_selected(proc)
+            decisions.append(self.check_inquiries(entry))
+        self.assertEqual(decisions[0], decisions[1])
 
     @unittest.skipUnless(os.name == "nt", "Windows cmd.exe required")
     def test_windows_cmd_detects_redirected_store_setting(self):
@@ -210,5 +266,13 @@ class ProjectVenvTests(unittest.TestCase):
         proc = self.setup_from_root(expected=7)
         self.assertIn(b"Launcher file:", proc.stderr)
         self.assertIn(b"Store redirection", proc.stderr)
-        self.assertTrue((private / "ShogiAT" / "python.txt").is_file())
+        private_setting = private / "ShogiAT" / "python.txt"
+        self.assertEqual(private_setting.read_text(encoding="utf-8").strip(), str(self.python))
+        show = [os.environ["ComSpec"], "/d", "/c", r"scripts\acceptance.cmd", "-ShowPython"]
+        self.launch(show, expected=3)
+        with patch.dict(self.env, SHOGI_AT_PYTHON=str(self.python)):
+            diagnostic = self.launch(show)
+        self.assertIn(b"Source: SHOGI_AT_PYTHON", diagnostic.stdout)
+        self.assertIn(b"Launcher file:", diagnostic.stdout)
+        self.assertIn(str(private_setting.resolve()).encode(), diagnostic.stdout)
         self.assertFalse(self.setting.exists())
