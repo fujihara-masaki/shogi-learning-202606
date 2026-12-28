@@ -1,0 +1,2 @@
+acceptance.cmd text eol=crlf
+acceptance.ps1 text eol=crlf
