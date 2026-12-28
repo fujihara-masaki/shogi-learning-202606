@@ -1,0 +1,306 @@
+"""Exercise the same inquiry and publication path with an isolated HTTP boundary."""
+import json
+import os
+import unittest
+from concurrent.futures import ThreadPoolExecutor
+from copy import deepcopy
+from threading import Barrier
+from unittest.mock import patch
+
+from test_inquiry import (BASE, FILES, FINAL, MERGE, OLD, TREES, USER, FixedResponses,
+                          comparison, github, inquiry, pull, review, reviews)
+import plan
+import storage
+
+ISSUE = "-ReviewAndRun"
+REVOKE = "-RevokeReview"
+SECOND = "2026-01-01T01:02:03Z"
+
+
+class ReviewTests(FixedResponses):
+    def perform(self, decision, code=0, option=ISSUE, answer="y", interactive=True):
+        runs = self.root / "runs"
+        before = set(runs.glob("*"))
+        with patch.object(inquiry, "interactive", return_value=interactive), \
+                patch("builtins.input", side_effect=answer if callable(answer) else None,
+                      return_value=answer) as prompt:
+            rc, text = self.run_cli("-PR", "92", option)
+        self.assertEqual(rc, code, text)
+        directory, = set(runs.glob("*")) - before
+        data = json.loads((directory / "result.json").read_text(encoding="utf-8"))
+        md = (directory / "result.md").read_text(encoding="utf-8")
+        self.assertEqual(data["decision"], decision)
+        self.assertEqual(data["exit_code"], code)
+        self.assertFalse(data["execution_allowed"])
+        self.assertFalse(data["automatic_tests"])
+        self.assertEqual(data["acceptance"], "未判定")
+        self.assertEqual(data["stop"], "起動なし")
+        for output in (text, md):
+            self.assertIn("操作 " + decision, output)
+            self.assertIn(data["reason"], output)
+            self.assertIn(data["next"], output)
+            self.assertIn(data["review_id"] or "なし", output)
+            self.assertIn("受入未判定", output)
+            if option == ISSUE:
+                self.assertIn("今回は承認保存のみ・自動試験なし", output)
+        if decision in ("発行", "撤回", "取消"):
+            prompt.assert_called_once()
+            self.assertIn("表示した", prompt.call_args.args[0])
+            self.assertIn("自動試験なし", prompt.call_args.args[0])
+        if decision == "再利用" or not interactive:
+            prompt.assert_not_called()
+        return data
+
+    def records(self):
+        return [json.loads(p.read_text(encoding="utf-8"))
+                for p in self.root.glob("reviews/1267248811/92/*/*.json")]
+
+    def test_pr92_issues_once_per_version(self):
+        counts, ids = [], []
+        with patch.object(reviews, "utc_now", return_value=SECOND), \
+                patch("subprocess.Popen") as execute:
+            for head, decision in ((OLD, "発行"), (OLD, "再利用"), (FINAL, "発行"), (FINAL, "再利用")):
+                self.pr = pull(head)
+                count = len(self.records())
+                result = self.perform(decision, interactive=decision == "発行")
+                self.assertEqual(len(result["files"]), 10)
+                if count == 1 and head == FINAL:
+                    self.assertEqual([f["path"] for f in result["additional_diff"]["files"]],
+                                     [FILES[0]["filename"], FILES[2]["filename"]])
+                counts.append(len(self.records()) - count)
+                ids.append(result["review_id"])
+            execute.assert_not_called()
+        self.assertEqual(counts, [1, 0, 1, 0])
+        self.assertEqual(ids, [ids[0], ids[0], ids[2], ids[2]])
+        self.assertNotEqual(ids[0], ids[2])
+        for record in self.records():
+            expected = review(record["target"]["head"])
+            for value in expected["scope"].values():
+                if isinstance(value, list):
+                    value.sort()
+            expected.update(approved_at=SECOND, review_id=record["review_id"])
+            self.assertEqual(record, expected)
+        self.assertEqual(self.query()["approval"], "有効")
+
+    def test_revoke_does_not_revive_previous_and_reissue_same_second(self):
+        self.put(review(OLD))
+        with patch.object(reviews, "utc_now", return_value=SECOND):
+            first = self.perform("発行")
+            self.perform("取消", 2, REVOKE, "y")
+            self.assertEqual(self.query()["approval"], "有効")
+            revoked = self.perform("撤回", 0, REVOKE, "r")
+            self.assertEqual(first["review_id"], revoked["review_id"])
+            self.assertEqual(revoked["revoked_at"], SECOND)
+            self.assertEqual(self.query()["approval"], "失効")
+            self.assertEqual(self.query()["previous"]["id"], first["review_id"])
+            again = self.perform("発行")
+            self.assertNotEqual(again["review_id"], first["review_id"])
+            self.assertEqual(len(self.records()), 3)
+            self.assertEqual(self.perform("再利用")["review_id"], again["review_id"])
+
+    def test_w_and_query_id_do_not_invalidate(self):
+        issued = self.perform("発行")
+        def changed(files):
+            return dict(plan.make_plan(files), w="準備済み")
+        with patch.object(inquiry, "make_plan", side_effect=changed):
+            reuse = self.perform("再利用")
+        self.assertNotEqual(issued["id"], reuse["id"])
+        self.assertEqual(issued["review_id"], reuse["review_id"])
+
+    def test_changed_conditions_always_require_new_choice(self):
+        for key in ("mapping", "definitions", "permissions", "manual", "criteria", "preparation"):
+            with self.subTest(field=key):
+                original = review()
+                original["scope"][key] = ["old"] if type(original["scope"][key]) is list else "old"
+                self.put(original)
+                data = self.perform("取消", 2, answer="")
+                self.assertEqual(data["approval"], "不一致")
+                self.assertIn(reviews.SCOPE[key], str(data["differences"]))
+        self.put(review())
+        new_base = "1" * 40
+        self.pr = pull(base=new_base)
+        self.deltas[BASE, new_base] = comparison(BASE, new_base, [FILES[0]])
+        self.assertIn("base ", str(self.perform("発行")["differences"]))
+        self.assertEqual(self.perform("再利用")["approval"], "有効")
+
+    def test_closed_merged_fork_incomplete_no_approval(self):
+        fork = pull()
+        fork["head"]["repo"].update(id=1, full_name="other/fork")
+        for bad in (pull(state="closed"), pull(state="closed", merged=True, merge_commit_sha=MERGE),
+                    fork, pull(changed_files=11), pull(merged=None), pull(number=93)):
+            self.pr = bad
+            self.perform("保留", 2)
+        self.assertEqual(self.records(), [])
+
+    def test_rewritten_incremental_only_allows_full_review(self):
+        self.put(review(OLD))
+        self.deltas[OLD, FINAL]["status"] = "diverged"
+        data = self.perform("発行")
+        self.assertEqual(data["additional_diff"]["status"], "比較不能")
+        self.assertEqual(len(data["files"]), 10)
+        self.assertEqual(self.query()["approval"], "有効")
+
+    def test_unconfirmed_base_and_changed_comparison_hold(self):
+        self.put(review())
+        new_base = "1" * 40
+        self.pr = pull(base=new_base)
+        self.deltas[BASE, new_base] = dict(comparison(BASE, new_base, []), status="diverged")
+        self.assertIn("base", self.perform("保留", 2)["reason"])
+        self.deltas[BASE, new_base]["status"] = "ahead"
+        def fail_compare(_):
+            self.deltas[BASE, new_base]["files"] = None
+            return "y"
+        self.assertIn("比較結果", self.perform("保留", 2, answer=fail_compare)["reason"])
+        self.assertEqual(self.records(), [review()])
+
+    def test_no_reuse_of_copied_practice_records(self):
+        with patch.object(reviews, "SCHEMA", "fixture-review-v1"):
+            self.perform("発行")
+            self.perform("再利用")
+        self.assertEqual(self.perform("保留", 2)["approval"], "形式不正")
+
+    def test_no_automatic_fallback_after_revocation(self):
+        self.put(review(OLD))
+        self.perform("発行")
+        self.perform("撤回", option=REVOKE, answer="r")
+        self.assertIn("対象なし", self.perform("保留", 2, REVOKE, "r")["reason"])
+        self.assertIn(review(OLD), self.records())
+
+    def test_update_same_count_files_tree_and_catalog_during_prompt(self):
+        for change in ("head", "base", "files", "tree", "mapping", "closed"):
+            with self.subTest(change=change), patch.dict(TREES), patch.object(plan, "MAPPING", "UI1-1"):
+                self.files = deepcopy(FILES)
+                self.pr = pull()
+                def update(_):
+                    if change == "head":
+                        self.pr = pull(OLD)
+                    elif change == "base":
+                        self.pr = pull(base="2" * 40)
+                    elif change == "files":
+                        self.files[0]["status"] = "removed"
+                    elif change == "tree":
+                        TREES[FINAL] = "3" * 40
+                    elif change == "mapping":
+                        plan.MAPPING = "UI1-2"
+                    else:
+                        self.pr = pull(state="closed")
+                    return "y"
+                data = self.perform("保留", 2, answer=update)
+                self.assertIn("確認中", data["reason"])
+                self.assertEqual(self.records(), [])
+
+    def test_revoked_while_confirming_new_version(self):
+        self.put(review(OLD))
+        def revoke(_):
+            self.put(dict(review(OLD), revoked_at=SECOND))
+            return "y"
+        data = self.perform("保留", 2, answer=revoke)
+        self.assertIn("履歴", data["reason"])
+        self.assertEqual(self.records(), [dict(review(OLD), revoked_at=SECOND)])
+
+    def test_communication_failure_during_approval(self):
+        def fail(_):
+            self.api.side_effect = github.Unavailable("通信障害")
+            return "y"
+        data = self.perform("保留", 2, answer=fail)
+        self.assertIn("通信障害", str(data["holds"]))
+        self.assertFalse(data["query_ok"])
+        self.assertEqual(self.records(), [])
+
+    def test_pipe_cancel_interrupt_and_missing_identity(self):
+        self.perform("保留", 2, interactive=False)
+        for answer in ("", "Y", "n", "yes", " y"):
+            data = self.perform("取消", 2, answer=answer)
+            self.assertIn("取消" if answer else "無回答", data["reason"])
+        def interrupt(_):
+            raise KeyboardInterrupt
+        self.perform("中断", 5, answer=interrupt)
+        with patch.object(reviews, "current_user", return_value=None):
+            self.assertIn("本人不明", self.perform("保留", 2)["reason"])
+        self.assertEqual(self.records(), [])
+
+    def test_concurrent_publish_is_exclusive(self):
+        data = self.query()
+        barrier = Barrier(2)
+        def write(_):
+            record = reviews.make_record(data, USER, [])
+            barrier.wait(timeout=10)
+            try:
+                reviews.publish(self.root, 92, [], record)
+                return 1
+            except reviews.Stale:
+                return 0
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            self.assertEqual(sum(pool.map(write, range(2))), 1)
+        self.assertEqual(len(self.records()), 1)
+        self.assertEqual(self.query()["approval"], "有効")
+
+    def test_mismatched_final_readback_blocks_subsequent_reuse(self):
+        read = reviews.read_record
+        def wrong(path, pr):
+            data = read(path, pr)
+            if ".pending" not in path.parts:
+                data["scope"]["mapping"] = "corrupt"
+            return data
+        with patch.object(reviews, "read_record", side_effect=wrong):
+            self.perform("保留", 7)
+        self.assertEqual(self.query()["approval"], "保存中・未確定")
+        self.perform("保留", 2)
+
+    def test_failed_write_leaves_no_usable_approval(self):
+        with patch.object(os, "fsync", side_effect=PermissionError):
+            self.perform("保留", 7)
+        self.assertEqual(self.records(), [])
+        self.perform("保留", 2)
+
+    def test_interrupted_save_leaves_no_usable_approval(self):
+        with patch.object(os, "fsync", side_effect=KeyboardInterrupt):
+            self.perform("中断", 5)
+        self.assertEqual(self.records(), [])
+        self.perform("保留", 2)
+
+    def test_ambiguous_revoke_and_invalid_records(self):
+        self.put(review(OLD))
+        self.put(dict(review(OLD), review_id="R2", approved_at=SECOND))
+        self.assertEqual(self.perform("保留", 2)["approval"], "重複")
+        other = dict(review(OLD), review_id="R2", approved_at=SECOND)
+        other["scope"]["mapping"] = "v0"
+        self.put(other)
+        self.assertIn("複数", self.perform("保留", 2, REVOKE, "r")["reason"])
+        self.put(dict(other, user_id="another"))
+        self.assertIn("不一致", self.perform("保留", 2)["approval"])
+        self.put(dict(other, command="forbidden"))
+        self.assertEqual(self.perform("保留", 2)["approval"], "形式不正")
+        self.assertEqual(len(self.records()), 2)
+
+    def test_links_and_unknown_permissions(self):
+        path = self.put(review())
+        os.link(path, self.local / "hard-link")
+        self.assertEqual(self.perform("保留", 2)["approval"], "形式不正")
+        (self.local / "hard-link").unlink()
+        real = storage.validate
+        def deny(p, **kwargs):
+            if p == path:
+                raise PermissionError
+            real(p, **kwargs)
+        with patch.object(storage, "validate", side_effect=deny):
+            self.assertEqual(self.perform("保留", 2)["approval"], "読取不能")
+        if os.name != "nt":
+            path.chmod(0o666)
+            self.assertEqual(self.perform("保留", 2)["approval"], "読取不能")
+            path.rename(self.local / "linked")
+            path.symlink_to(self.local / "linked")
+            self.assertEqual(self.perform("保留", 2)["approval"], "形式不正")
+
+    @unittest.skipUnless(os.name == "nt", "Windows アカウント・NTFS が必要")
+    def test_windows_cmd_real_identity_and_file_acl(self):
+        with patch.object(reviews, "current_user", REAL_USER), \
+                patch.object(reviews, "SCHEMA", "fixture-review-v1"):
+            self.assertRegex(REAL_USER(), r"^[^\\]+\\[^\\]+$")
+            self.perform("発行")
+            self.assertEqual(self.records()[0]["user_id"], REAL_USER())
+            self.perform("再利用")
+            self.perform("撤回", option=REVOKE, answer="r")
+
+
+REAL_USER = reviews.current_user

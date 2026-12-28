@@ -26,7 +26,7 @@ class NoRedirect(HTTPRedirectHandler):
 def get(path):
     request = Request(API + path, headers={
         "Accept": "application/vnd.github+json",
-        "User-Agent": "ShogiAT-AT1a",
+        "User-Agent": "ShogiAT-AT1b",
         "X-GitHub-Api-Version": "2022-11-28",
     })
     try:
