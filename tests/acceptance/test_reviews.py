@@ -55,6 +55,65 @@ class ReviewTests(FixedResponses):
         return [json.loads(p.read_text(encoding="utf-8"))
                 for p in self.root.glob("reviews/1267248811/92/*/*.json")]
 
+    def during_last_pull(self, action, *options):
+        """Finish another operation after the first history read, before the last PR reply."""
+        pull_pr = github.pull
+        requests = 0
+
+        def respond(pr):
+            nonlocal requests
+            requests += 1
+            if requests == 2:
+                action()
+            return pull_pr(pr)
+
+        with patch.object(github, "pull", side_effect=respond):
+            rc, text = self.run_cli("-PR", "92", *options)
+        self.assertGreaterEqual(requests, 2)
+        self.assertEqual(rc, 2, text)
+        query_id = text.splitlines()[0].split()[-1]
+        directory = self.root / "runs" / query_id
+        data = json.loads((directory / "result.json").read_text(encoding="utf-8"))
+        self.assertFalse(data["query_ok"])
+        self.assertEqual(data["approval"], "再照合が必要")
+        self.assertNotIn("previous", data)
+        self.assertEqual(len(data["files"]), 10)
+        self.assertFalse(data["automatic_tests"] or data["execution_allowed"])
+        for output in (text, (directory / "result.md").read_text(encoding="utf-8"),
+                       json.dumps(data, ensure_ascii=False)):
+            self.assertNotIn("有効", output)
+            self.assertNotIn("再利用可能", output)
+            self.assertIn("再照合が必要", output)
+            self.assertIn("-PlanOnly", output)
+
+    def test_revoke_before_final_pull_in_both_inquiry_modes(self):
+        for options in ([], ["-PlanOnly"]):
+            with self.subTest(options=options):
+                issued = self.perform("発行")
+
+                def revoke():
+                    revoked = self.perform("撤回", option=REVOKE, answer="r")
+                    self.assertEqual(revoked["review_id"], issued["review_id"])
+
+                self.during_last_pull(revoke, *options)
+                data, _, _ = self.saved_query()
+                self.assertEqual(data["approval"], "失効")
+                self.assertTrue(data["previous"]["revoked_at"])
+
+    def test_pending_before_final_pull(self):
+        path = self.put(review())
+        self.during_last_pull((path.parent.parent / ".pending").mkdir, "-PlanOnly")
+        self.assertEqual(self.query()["approval"], "保存中・未確定")
+
+    def test_account_change_before_final_pull(self):
+        self.put(review())
+        with patch.object(reviews, "current_user", return_value=USER) as owner:
+            self.during_last_pull(lambda: setattr(owner, "return_value", "other"))
+
+    def test_first_record_added_before_final_pull(self):
+        self.during_last_pull(lambda: self.put(review()))
+        self.assertEqual(self.query()["approval"], "有効")
+
     def test_pr92_issues_once_per_version(self):
         counts, ids = [], []
         with patch.object(reviews, "utc_now", return_value=SECOND), \

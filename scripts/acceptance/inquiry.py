@@ -72,16 +72,10 @@ def inquire(pr, root, captured=None):
         if snapshot["state"] == "open":
             status, history = reviews.previous(root, pr)
             record = history[0] if history else None
-            if captured is not None:
-                captured.extend(history)
         else:
             status, record = "照合対象外（承認記録を読み取らない）", None
         if record:
             old = record["target"]
-            result["previous"] = {
-                "id": record["review_id"], "target": old, "scope": record["scope"],
-                "approved_at": record["approved_at"], "revoked_at": record["revoked_at"],
-            }
             extra = github.compare(old["head"], snapshot["head"])
             base = github.compare(old["base"], snapshot["base"])
         stage = "PR 再照会"
@@ -95,8 +89,23 @@ def inquire(pr, root, captured=None):
 
     result.update(current=True, query_ok=True, files=files, plan=make_plan(files),
                   url=github.reference(snapshot["base"], snapshot["head"]))
+    if snapshot["state"] == "open":
+        # The comparisons above depend on local history. Recheck the complete
+        # history, its owner and the writer barrier after the last network call.
+        if reviews.previous(root, pr) != (status, history):
+            result.update(query_ok=False, approval="再照合が必要", decision="保留",
+                          reason="照会中に履歴・本人または保存状態が変化",
+                          next=f"保存完了を待ち、-PR {pr} -PlanOnly で再照会")
+            holds.append("承認履歴の再照合が必要")
+            return result
+        if captured is not None:
+            captured.extend(history)
     result["next"] = "全差分・予定を確認。新たな承認は -ReviewAndRun"
     if record:
+        result["previous"] = {
+            "id": record["review_id"], "target": old, "scope": record["scope"],
+            "approved_at": record["approved_at"], "revoked_at": record["revoked_at"],
+        }
         status, differences = reviews.match(
             record, {**snapshot, "tree": result["tree"]}, result["plan"]["scope"])
         result.update(review_id=record["review_id"], additional_diff=extra,
@@ -221,6 +230,8 @@ def interactive():
 
 def decide(result, root, history, revoke):
     pr = result["pr"]
+    if result["approval"] == "再照合が必要":
+        return 2
     if not result["current"]:
         return hold(result, "対象版・全差分を確定できません")
     if result["snapshot"]["state"] != "open":
