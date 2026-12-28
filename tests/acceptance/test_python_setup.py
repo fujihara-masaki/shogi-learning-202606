@@ -78,19 +78,31 @@ class WindowsSettingsTests(unittest.TestCase):
         shutil.copytree(SCRIPTS, scripts,
                         ignore=shutil.ignore_patterns("*.ps1") if kind == "cmd" else None)
         setting = local / "ShogiAT" / "python.txt"
-        setting.parent.mkdir()
-        setting.write_text(sys.executable + "\n", encoding="utf-8")
+        # Simulate just the save confirmation in a disposable tool copy. The
+        # launcher still has to list, select, probe and persist the interpreter.
+        program = scripts / "acceptance" / "__main__.py"
+        program.write_text(
+            "import sys, builtins\n"
+            "if sys.argv[1:] == ['-SetupPython']:\n"
+            "    sys.stdin.isatty = sys.stdout.isatty = lambda: True\n"
+            "    builtins.input = lambda _: 'y'\n"
+            + program.read_text(encoding="utf-8"), encoding="utf-8")
         env = dict(os.environ, LOCALAPPDATA=str(local))
         env.pop("SHOGI_AT_PYTHON", None)
         entry = ([os.environ["ComSpec"], "/d", "/c", str(scripts / "acceptance.cmd")]
                  if kind == "cmd" else ["powershell.exe", "-NoProfile", "-NonInteractive", "-File",
                                         str(scripts / "acceptance.ps1")])
 
-        def run(expected, *args):
-            proc = subprocess.run(entry + list(args), cwd=local, env=env, input=b"",
+        def run(expected, *args, choice=b""):
+            proc = subprocess.run(entry + list(args), cwd=local, env=env, input=choice,
                                   capture_output=True, timeout=20)
             self.assertEqual(proc.returncode, expected, (proc.stdout, proc.stderr))
 
+        run(3, "-ShowPython")
+        env["SHOGI_AT_PYTHON"] = sys.executable
+        run(0, "-SetupPython", choice=b"1\r\n")
+        self.assertEqual(Path(setting.read_text(encoding="utf-8").strip()), Path(sys.executable))
+        env.pop("SHOGI_AT_PYTHON")
         run(0, "-ShowPython")
         run(2, "-SetupPython", "-PR", "92")
         for bad in ("WindowsApps", "missing"):

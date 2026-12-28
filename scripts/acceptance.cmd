@@ -4,6 +4,9 @@ set "ERRORLEVEL="
 set "atTool=%~dp0acceptance"
 set "first=%~1"
 set "second=%~2"
+set "third=%~3"
+set "extra=%~4"
+if defined extra goto usage
 set "atChcp=%SystemRoot%\System32\chcp.com"
 set "atFile=%LOCALAPPDATA%\ShogiAT\python.txt"
 set "atPython="
@@ -14,6 +17,7 @@ setlocal EnableDelayedExpansion
 set "source=SHOGI_AT_PYTHON"
 if "!first!"=="-SetupPython" (
     if defined second goto usage
+    if defined third goto usage
     goto setup
 )
 if defined SHOGI_AT_PYTHON (
@@ -30,9 +34,14 @@ call :check
 if errorlevel 1 goto missing
 if "!first!"=="-ShowPython" (
     if defined second goto usage
+    if defined third goto usage
     echo Source: !source!
+    "!atPython!" -I -S -B "!atTool!" -ShowPython
+) else if defined third (
+    "!atPython!" -I -S -B "!atTool!" "!first!" "!second!" "!third!"
+) else (
+    "!atPython!" -I -S -B "!atTool!" "!first!" "!second!"
 )
-"!atPython!" -I -S -B "!atTool!" %*
 set "rc=!errorlevel!"
 for %%C in (0 2 3 5 7) do if "!rc!"=="%%C" exit /b %%C
 echo Python failed to start or stopped unexpectedly. 1>&2
@@ -60,10 +69,12 @@ set "atPython=!SHOGI_AT_PYTHON!"
 call :offer
 set "atPython=!saved!"
 call :offer
-set "atPython=!LOCALAPPDATA!\Programs\Python\Python312\python.exe"
-call :offer
-set "atPython=!ProgramFiles!\Python312\python.exe"
-call :offer
+for %%V in (312 313 314 315) do (
+    set "atPython=!LOCALAPPDATA!\Programs\Python\Python%%V\python.exe"
+    call :offer
+    set "atPython=!ProgramFiles!\Python%%V\python.exe"
+    call :offer
+)
 echo Only choose a trusted installation outside the PR under review.
 if !count!==0 echo No candidates found. Enter a trusted project or python.exe path.
 set "pick="
@@ -75,7 +86,7 @@ for /l %%I in (1,1,!count!) do if "!pick!"=="%%I" (
 )
 set "atPython=!pick!"
 call :absolute
-if errorlevel 1 goto missing
+if errorlevel 1 goto invalidPick
 if /i "!pick:~-11!"=="\python.exe" goto probe
 if "!pick:~-1!"=="\" set "pick=!pick:~0,-1!"
 set /a count=0
@@ -133,6 +144,10 @@ for %%C in (0 2 3 5 7) do if "!rc!"=="%%C" exit /b %%C
 echo Could not start the selected Python. 1>&2
 goto missing
 
+:invalidPick
+echo Invalid candidate number or path. Use a full path outside WindowsApps. 1>&2
+goto missing
+
 :invalid
 echo Use an absolute python.exe path outside WindowsApps. 1>&2
 exit /b 1
@@ -146,5 +161,5 @@ echo Check SHOGI_AT_PYTHON or run .\scripts\acceptance.cmd -SetupPython for Pyth
 exit /b 3
 
 :usage
-echo Use -SetupPython or -ShowPython alone. 1>&2
+echo Use -PR NUMBER with one optional mode, or -SetupPython or -ShowPython alone. 1>&2
 exit /b 2
