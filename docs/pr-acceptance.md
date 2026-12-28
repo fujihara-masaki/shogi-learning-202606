@@ -7,7 +7,24 @@
 一般権限の Windows PowerShell 5.1 とインストール済みの Python 3.12 を使います。標準ライブラリのみで、`py`、Git、Node、管理者権限は不要です。公開リポジトリ `fujihara-masaki/shogi-learning-202606`（ID `1267248811`）を GitHub REST API で読み取ります。ツールはトークンを要求しません。
 
 1. 本人がレビューした管理ツールの配布元を開きます。照会対象の PR や普段の作業ツリーからは起動しません。次の例は配布元の直下から初回だけ実行します。既存の管理ツールがある場合は別の新しいフォルダー名を使ってください。
-2. Python は既定で下記の場所を使います。別の場所なら、Windows のユーザー環境変数 `SHOGI_AT_PYTHON` に信頼できる `python.exe` の絶対パスを引用符なしで一度登録し、新しい PowerShell を開きます。Store の起動用別名は使えません。
+2. 両入口は `SHOGI_AT_PYTHON` を優先し、未設定なら下記の既定パスを使います。別の場所を使う場合は、信頼できる `python.exe` の絶対パスを指定します。
+
+### Python の検索で WindowsApps が表示される場合
+
+`Get-Command python.exe` で `WindowsApps` 配下の起動用別名が見つかっても、両入口では使えません。Windows 11 の受入時には、手元にある信頼済みの `backend\.venv\Scripts\python.exe` を指定しました。以下の例では、既存リポジトリのルートを実際の場所に置き換えてください。照会対象の PR が提供する実行ファイルは使いません。
+
+```powershell
+$repo = 'C:\開発\shogi-learning-202606'
+$candidate = Join-Path $repo 'backend\.venv\Scripts\python.exe'
+if (-not (Test-Path -LiteralPath $candidate -PathType Leaf)) { throw 'Python が見つかりません' }
+& $candidate -I -S -B --version
+if ($LASTEXITCODE -ne 0) { throw 'Python を起動できません' }
+$env:SHOGI_AT_PYTHON = $candidate
+```
+
+Python 3.12 系であることを確認し、同じ PowerShell で続けます。仮想環境の有効化や依存の追加は不要です。上の設定はこのセッションだけに有効です。継続して使う場合は Windows のユーザー環境変数 `SHOGI_AT_PYTHON` に絶対パスを引用符なしで登録し、新しい PowerShell を開きます。仮想環境を移動・再作成したときはパスとバージョンを再確認してください。
+
+### 管理ツールを配置する
 
 ```powershell
 $python = $env:SHOGI_AT_PYTHON
@@ -52,7 +69,7 @@ Copy-Item -LiteralPath .\scripts -Destination $tool -Recurse
 | 固定応答 #92・更新 | 承認 不一致／a935d12 → a7bc211／前回からの追加差分 2件（一覧実装と E2E）／base 変更なし／PR 全差分 10件／再承認が必要 |
 | 実際の GitHub #93 | マージ済み／head b5fe9c8／マージコミット（別版）0904924／PR 全差分 2件／実行不可 |
 
-開発時は Linux・Python 3.12 で固定応答を検証しました。#93 は初版での実照会例です。Windows 11・PowerShell 5.1 の両入口、実行ポリシー、Windows アカウント照合は実機未確認です。
+PR #94 の実装版 `56057a1f9bbec6c6c256be4df9b1e6a6119945d9` は、本人の Windows 11 環境（Windows PowerShell 5.1、RemoteSigned、Python 3.12.10、Git 2.49.0.windows.1）で受入済みです。専用テストは全27件成功し、両入口で #93 の実照会、結果保存、照会 ID の区別、環境変数と作業位置の保全を確認しました。Windows アカウント名の実取得は未確認です。
 
 ### PR #94 の修正版だけを別の場所に準備する
 
@@ -72,7 +89,7 @@ $revision = git -C $tool rev-parse --verify FETCH_HEAD
 $revision
 ```
 
-表示された完全な SHA が修正報告の head と一致することを確認します。異なる場合は後続変更を確認してから進めてください。同じ PowerShell で管理ツール・専用テスト・ガイドだけを取り出し、内容をレビューします。
+表示された完全な SHA を [PR #94](https://github.com/fujihara-masaki/shogi-learning-202606/pull/94) 本文の最終 head と照合します。受入版からの変更はこのガイドだけです。同じ PowerShell で管理ツール・専用テスト・ガイドだけを取り出し、内容をレビューします。
 
 ```powershell
 git -C $tool checkout $revision -- scripts tests/acceptance docs/pr-acceptance.md
@@ -106,6 +123,10 @@ Compare-Object $before (Get-ChildItem Env: | Sort-Object Name) -Property Name,Va
 ```
 
 各入口で該当テストの `ok`、#93 が上表の結果で終了 0、0 番が終了 2 を確認します。照会 ID は毎回別です。環境変数の差分は空で、通常の作業位置、DB、既存の承認記録に変更がなく、新しい照会結果だけが残ることを確認します。スキップ・実行拒否・未実施の入口は合格に含めません。
+
+## 初期設定の改善候補
+
+後続では、WindowsApps の起動用別名を候補から除外し、利用可能な Python の絶対パスとバージョンを表示して、本人が選んだ実体を両入口で共有できるようにする案を検討します。設定先がなくなった場合の再選択も検討対象です。AT1a では上記の手動設定を使います。
 
 ## AT1b への引継ぎ
 
