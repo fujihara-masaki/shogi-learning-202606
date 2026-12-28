@@ -9,7 +9,7 @@ READMEは起動までの入口に絞り、詳細を次の文書に分けてい�
 
 ## 開発ガイド
 
-- [PR番号から版・差分・試験予定を照会する](pr-acceptance.md) — AT1a の初期設定、Windows の確認手順と承認記録の読取仕様
+- [PR の版と試験予定を確認し、一括承認・撤回する](pr-acceptance.md) — AT1b の Python 初期設定、承認の再利用、Windows 11 の受入手順
 - [開発ガイド](development.md) — 技術構成、環境変数、テスト、E2E、API、DBの概要
 - [現行UX/UIの画面構成と学習の流れ](ux-ui-current-state.md) — 画面遷移・操作時の状態変化と、共通部品・実装・回帰テストの対応
 
