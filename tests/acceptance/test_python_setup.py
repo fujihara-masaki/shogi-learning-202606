@@ -90,6 +90,18 @@ class SetupTests(unittest.TestCase):
             self.assertEqual(self.configure("y")[0], 7)
         self.assertEqual(self.path.read_bytes(), b"old")
 
+    def test_failed_save_shows_python_location_before_retry(self):
+        self.path.parent.mkdir()
+        self.path.write_bytes(b"old")
+        private = self.local / "LocalCache" / "ShogiAT" / "python.txt"
+        with patch.object(Path, "replace", side_effect=PermissionError), \
+                patch.object(Path, "resolve", return_value=private):
+            code, output = self.configure("y")
+        self.assertEqual(code, 7)
+        self.assertIn(str(private), output)
+        self.assertIn("設定保存失敗", output)
+        self.assertEqual(self.path.read_bytes(), b"old")
+
 
 @unittest.skipUnless(os.name == "nt", "Windows launcher required")
 class WindowsSettingsTests(unittest.TestCase):
@@ -151,6 +163,9 @@ class ProjectVenvTests(unittest.TestCase):
         venv.EnvBuilder(with_pip=False).create(folder)
         self.python = folder / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
         self.setting = self.local / "ShogiAT" / "python.txt"
+        self.alias = self.local / "WindowsApps" / "python.exe"
+        self.alias.parent.mkdir()
+        self.alias.touch()
         self.env = dict(os.environ, LOCALAPPDATA=str(self.local))
         for name in ("SHOGI_AT_PYTHON", "atPython", "ATPYTHON", "VIRTUAL_ENV"):
             self.env.pop(name, None)
@@ -161,7 +176,7 @@ class ProjectVenvTests(unittest.TestCase):
         program = self.tool / "__main__.py"
         program.write_text(
             "import sys, builtins\n"
-            f"sys._base_executable = {str(self.local / 'WindowsApps' / 'python.exe')!r}\n"
+            f"sys._base_executable = {str(self.alias)!r}\n"
             "sys.stdout.reconfigure(encoding='utf-8')\n"
             "if sys.argv[1:] == ['-SetupPython']:\n"
             "    sys.stdin.isatty = sys.stdout.isatty = lambda: True\n"
@@ -225,8 +240,16 @@ class ProjectVenvTests(unittest.TestCase):
             b'@scripts\\acceptance.cmd -SetupPython <answers.txt\r\n')
         startup = subprocess.STARTUPINFO()
         startup.dwFlags |= subprocess.STARTF_USESHOWWINDOW
-        return self.launch([os.environ["ComSpec"], "/d", "/c", "setup.cmd"], expected,
-                           startupinfo=startup, creationflags=subprocess.CREATE_NEW_CONSOLE)
+        # Make discovery independent of Python installations on the test PC.
+        # The only python.exe on PATH is the unusable Store alias.
+        with patch.dict(self.env, PROGRAMFILES=str(self.local / "Program Files"),
+                        PATH=str(self.alias.parent)):
+            entry = [os.environ["ComSpec"], "/d", "/c"]
+            self.launch([*entry, r"scripts\acceptance.cmd", "-ShowPython"], expected=3)
+            proc = self.launch([*entry, "setup.cmd"], expected, startupinfo=startup,
+                               creationflags=subprocess.CREATE_NEW_CONSOLE)
+        self.assertIn(b"No candidates found.", proc.stdout)
+        return proc
 
     @unittest.skipUnless(os.name == "nt", "Windows cmd.exe required")
     def test_windows_cmd_trusted_root_then_fresh_cmd(self):
@@ -247,7 +270,7 @@ class ProjectVenvTests(unittest.TestCase):
         for entry in ([os.environ["ComSpec"], "/d", "/c", r"scripts\acceptance.cmd"],
                       ["powershell.exe", "-NoProfile", "-NonInteractive", "-File",
                        r"scripts\acceptance.ps1"]):
-            with patch.dict(self.env, SHOGI_AT_PYTHON=str(self.local / "WindowsApps" / "python.exe")):
+            with patch.dict(self.env, SHOGI_AT_PYTHON=str(self.alias)):
                 self.launch([*entry, "-ShowPython"], expected=3)
             proc = self.launch([*entry, "-ShowPython"])
             self.assertIn(b"Source: python.txt", proc.stdout)
@@ -269,7 +292,8 @@ class ProjectVenvTests(unittest.TestCase):
         private_setting = private / "ShogiAT" / "python.txt"
         self.assertEqual(private_setting.read_text(encoding="utf-8").strip(), str(self.python))
         show = [os.environ["ComSpec"], "/d", "/c", r"scripts\acceptance.cmd", "-ShowPython"]
-        self.launch(show, expected=3)
+        missing = self.launch(show, expected=3)
+        self.assertIn(b"-ShowPython", missing.stderr)
         with patch.dict(self.env, SHOGI_AT_PYTHON=str(self.python)):
             diagnostic = self.launch(show)
         self.assertIn(b"Source: SHOGI_AT_PYTHON", diagnostic.stdout)

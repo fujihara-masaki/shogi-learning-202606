@@ -65,7 +65,9 @@ def configure(save):
         print("設定中断。-ShowPython で確認してください。")
         return 5
     except (OSError, ValueError):
-        print(r"設定保存失敗。保存先と権限を確認し .\scripts\acceptance.cmd -SetupPython で再設定")
+        show_location(path)
+        print(r"設定保存失敗。入口と Python の保存先・権限・空き容量を確認してから "
+              r".\scripts\acceptance.cmd -SetupPython で再設定してください。")
         return 7
     show_location(path)
     print("新しい端末で -ShowPython を確認してください。")

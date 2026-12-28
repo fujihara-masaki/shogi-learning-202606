@@ -28,7 +28,7 @@ if defined SHOGI_AT_PYTHON (
 )
 if not defined atPython (
     echo No usable Python setting at "!atFile!". 1>&2
-    echo Compare this location with the path printed by Python before repeating setup. 1>&2
+    echo If already configured, use a trusted SHOGI_AT_PYTHON with -ShowPython to compare locations before repeating setup. 1>&2
     goto missing
 )
 if "!first!"=="-ShowPython" (
@@ -145,6 +145,7 @@ if errorlevel 1 goto missing
 "!atPython!" -I -S -B "!atTool!" -SetupPython
 set "rc=!errorlevel!"
 if "!rc!"=="0" goto verifySetting
+if "!rc!"=="7" echo Launcher file: !atFile! 1>&2
 for %%C in (2 3 5 7) do if "!rc!"=="%%C" exit /b %%C
 echo Could not start the selected Python. 1>&2
 goto missing
