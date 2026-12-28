@@ -66,6 +66,20 @@ def base_recovery(pr, diff):
             f"復旧後に -PR {pr} -PlanOnly で再取得し、base 側の比較が確定するまで発行保留")
 
 
+def history_hold(result, reason, approval="再照合が必要"):
+    # Keep the verified PR snapshot and plan, never the superseded review,
+    # comparisons based on it, or an ID allocated before publication.
+    pr = result["pr"]
+    held = initial_result(pr)
+    for key in ("mode", "current", "snapshot", "tree", "url", "files", "plan"):
+        held[key] = result[key]
+    held.update(decision="保留", approval=approval, reason=reason,
+                holds=["承認履歴の再照合が必要"],
+                next=f"保存完了を待ち、-PR {pr} -PlanOnly で再照会。"
+                     "続く場合は履歴を保全し、ガイドの復旧手順を確認")
+    return held
+
+
 def inquire(pr, root, captured=None):
     result = initial_result(pr)
     holds = result["holds"]
@@ -107,11 +121,9 @@ def inquire(pr, root, captured=None):
         # The comparisons above depend on local history. Recheck the complete
         # history, its owner and the writer barrier after the last network call.
         if reviews.previous(root, pr) != (status, history):
-            result.update(query_ok=False, approval="再照合が必要", decision="保留",
-                          reason="照会中に履歴・本人または保存状態が変化",
-                          next=f"保存完了を待ち、-PR {pr} -PlanOnly で再照会")
-            holds.append("承認履歴の再照合が必要")
-            return result
+            return history_hold(result, "照会中に履歴・本人または保存状態が変化")
+        if status == "保存中・未確定":
+            return history_hold(result, "承認履歴を保存中、または前回の保存が未確定", status)
         if captured is not None:
             captured.extend(history)
     result["next"] = "全差分・予定を確認。新たな承認は -ReviewAndRun"
@@ -250,7 +262,7 @@ def interactive():
 
 def decide(result, root, history, revoke):
     pr = result["pr"]
-    if result["approval"] == "再照合が必要":
+    if result["decision"] == "保留":
         return 2
     if not result["current"]:
         return hold(result, "対象版・全差分を確定できません")
@@ -390,8 +402,8 @@ def main(args):
                       next="保存状態を -PlanOnly で確認してから再操作")
         code = 5
     except reviews.Stale:
-        code = hold(result, "確認中に承認履歴・本人が変化、または同時保存中")
-        result["approval"] = "再照合が必要"
+        result = history_hold(result, "確認中に承認履歴・本人が変化、または同時保存中")
+        code = 2
     except (OSError, ValueError, TypeError, RecursionError):
         hold(result, "承認保存・読戻し失敗。履歴未確定")
         result.update(approval="判定不能", next="ガイドの復旧手順で所有者・権限・未確定記録を確認")

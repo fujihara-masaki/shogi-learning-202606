@@ -88,12 +88,17 @@ class ReviewTests(FixedResponses):
                 patch.object(github, "pull", side_effect=respond):
             rc, text = self.run_cli("-PR", "92", *options)
         self.assertGreaterEqual(requests, 2)
+        self.check_history_hold(rc, text, "再照合が必要")
+
+    def check_history_hold(self, rc, text, approval):
         self.assertEqual(rc, 2, text)
         query_id = text.splitlines()[0].split()[-1]
         directory = self.root / "runs" / query_id
         data = json.loads((directory / "result.json").read_text(encoding="utf-8"))
         self.assertFalse(data["query_ok"])
-        self.assertEqual(data["approval"], "再照合が必要")
+        self.assertEqual(data["approval"], approval)
+        self.assertEqual(data["decision"], "保留")
+        self.assertIsNone(data["review_id"])
         self.assertNotIn("previous", data)
         self.assertEqual(len(data["files"]), 10)
         self.assertFalse(data["automatic_tests"] or data["execution_allowed"])
@@ -101,8 +106,8 @@ class ReviewTests(FixedResponses):
                        json.dumps(data, ensure_ascii=False)):
             self.assertNotIn("有効", output)
             self.assertNotIn("再利用可能", output)
-            self.assertIn("再照合が必要", output)
-            self.assertIn("-PlanOnly", output)
+            self.assertIn(approval, output)
+            self.assertIn("-PR 92 -PlanOnly", output)
 
     def test_revoke_before_final_pull_in_both_inquiry_modes(self):
         for options in ([], ["-PlanOnly"]):
@@ -145,6 +150,17 @@ class ReviewTests(FixedResponses):
         path = self.put(review())
         self.during_last_pull((path.parent.parent / ".pending").mkdir, "-PlanOnly")
         self.assertEqual(self.query()["approval"], "保存中・未確定")
+
+    def test_pending_at_both_reads_or_cleared_before_reply(self):
+        path = self.put(review())
+        marker = path.parent.parent / ".pending"
+        for options in ((), ("-PlanOnly",)):
+            with self.subTest(options=options):
+                marker.mkdir(exist_ok=True)
+                code, text = self.run_cli("-PR", "92", *options)
+                self.check_history_hold(code, text, "保存中・未確定")
+                self.during_last_pull(marker.rmdir, *options)
+                self.assertEqual(self.query()["approval"], "有効")
 
     def test_account_change_before_final_pull(self):
         self.put(review())
@@ -295,6 +311,22 @@ class ReviewTests(FixedResponses):
         self.base_change(2)["status"] = "diverged"
         self.check_persistent_base_hold("ancestry", "祖先関係なし", "共通祖先")
 
+    def test_new_comparable_base_recovers_using_revoked_history(self):
+        self.base_change(300)
+        self.perform("撤回", option=REVOKE, answer="r")
+        self.perform("保留", 2)
+        revoked, = self.records()
+        next_base = "3" * 40
+        self.pr = pull(base=next_base)
+        self.deltas[BASE, next_base] = comparison(BASE, next_base, self.many(2))
+        data, _, _ = self.saved_query()
+        self.assertEqual(data["approval"], "失効")
+        self.assertEqual(data["base_diff"]["url"], github.reference(BASE, next_base))
+        self.assertEqual(data["base_diff"]["status"], "確定")
+        issued = self.perform("発行")
+        self.assertNotEqual(issued["review_id"], revoked["review_id"])
+        self.assertIn(revoked, self.records())
+
     def test_temporary_base_outage_recovers_without_resetting_history(self):
         self.base_change(1)
 
@@ -373,7 +405,29 @@ class ReviewTests(FixedResponses):
             return "y"
         data = self.perform("保留", 2, answer=revoke)
         self.assertIn("履歴", data["reason"])
+        self.assertFalse(data["query_ok"])
+        self.assertNotIn("previous", data)
+        self.assertNotIn("additional_diff", data)
+        self.assertIsNone(data["review_id"])
+        self.assertEqual(data["approval"], "再照合が必要")
         self.assertEqual(self.records(), [dict(review(OLD), revoked_at=SECOND)])
+
+    def test_writer_appears_immediately_before_publication(self):
+        path = self.put(review(OLD))
+        publish = reviews.publish
+
+        def writer(*args):
+            (path.parent.parent / ".pending").mkdir()
+            publish(*args)
+
+        with patch.object(reviews, "publish", side_effect=writer):
+            data = self.perform("保留", 2)
+        self.assertFalse(data["query_ok"])
+        self.assertEqual(data["approval"], "再照合が必要")
+        self.assertIn("-PR 92 -PlanOnly", data["next"])
+        self.assertIsNone(data["review_id"])
+        self.assertNotIn("previous", data)
+        self.assertEqual(self.records(), [review(OLD)])
 
     def test_communication_failure_during_approval(self):
         def fail(_):
@@ -437,17 +491,42 @@ class ReviewTests(FixedResponses):
         with patch.object(inquiry, "interactive", return_value=True), \
                 patch("builtins.input", return_value=answer), patch.object(Path, "write_text", fail):
             code, text = self.run_cli("-PR", "92", option)
-        self.assertEqual(code, 7, text)
         self.assertEqual(set(runs.glob("*")), before)
+        last, review_id = self.confirmed_failure(code, text)
+        result, _, _ = self.saved_query()
+        self.assertEqual(result["review_id"], review_id)
+        return last, result
+
+    def confirmed_failure(self, code, text):
+        self.assertEqual(code, 7, text)
         self.assertNotIn("記録未確定", text)
         last = text.splitlines()[-1]
         self.assertIn("照会結果の保存に失敗", last)
         self.assertIn(r".\scripts\acceptance.cmd -PR 92 -PlanOnly", last)
         record, = self.records()
         self.assertIn(record["review_id"], last)
-        result, _, _ = self.saved_query()
-        self.assertEqual(result["review_id"], record["review_id"])
-        return last, result
+        return last, record["review_id"]
+
+    def test_runs_unavailable_does_not_roll_back_either_operation(self):
+        # A real filesystem error before either report file can be created.
+        self.root.mkdir()
+        blocked = self.root / "runs"
+        blocked.write_bytes(b"keep")
+        for option, answer, decision, approval in ((ISSUE, "y", "発行", "有効"),
+                                                   (REVOKE, "r", "撤回", "失効")):
+            with patch.object(inquiry, "interactive", return_value=True), \
+                    patch("builtins.input", return_value=answer):
+                code, text = self.run_cli("-PR", "92", option)
+            last, review_id = self.confirmed_failure(code, text)
+            self.assertIn(f"承認は{decision}済み", last)
+            self.assertEqual(blocked.read_bytes(), b"keep")
+            data = self.query()
+            self.assertEqual(data["review_id"], review_id)
+            self.assertEqual(data["approval"], approval)
+        blocked.rename(self.root / "obstruction")
+        data, _, _ = self.saved_query()
+        self.assertEqual(data["review_id"], review_id)
+        self.assertEqual(data["approval"], "失効")
 
     def test_report_failure_after_issue_keeps_the_same_review(self):
         last, result = self.fail_result_only(ISSUE, "y", "result.md")
