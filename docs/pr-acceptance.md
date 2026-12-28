@@ -86,9 +86,9 @@ Move-Item -LiteralPath $setting -Destination "$setting.$([guid]::NewGuid().ToStr
 
 ### 照会・保存の保留からの復旧
 
-- **再照合が必要（終了2）**　番号だけの照会と `-PlanOnly` も、最後の GitHub 応答後に本人・履歴・保存状態を再確認します。照会中の撤回などで内容が変わったら、比較元の古い承認を採用せずに保留します。保存完了を待ち、`-PR 123 -PlanOnly` で再照会します。撤回済みなら「失効」と日時を確認します。
+- **再照合が必要（終了2）**　番号だけの照会と `-PlanOnly` も、最後の GitHub 応答後に本人・履歴・保存状態を再確認します。照会中の撤回や保存直前の競合があれば、照会結果は `query_ok=false`、操作は「保留」です。確定した PR 全差分と予定は残し、古い承認や未確定のレビュー ID は結果に載せません。保存完了を待ち、`-PR 123 -PlanOnly` で再照会します。撤回済みなら「失効」と撤回日時を確認します。
 - **照会結果だけの保存失敗（終了7）**　最終行に「承認は発行済み」または「承認は撤回済み」とレビュー ID がある場合、承認の保存と読戻しは完了しています。照会 ID のフォルダーは Markdown と JSON が両方そろった時点で確定します。`runs` の権限と空き容量を確認し、表示された `-PlanOnly` で同じ ID と「有効」または「失効」を確認します。発行・撤回を繰り返す必要はありません。
-- **承認保存・読戻し失敗（終了7）、保存中・未確定**　PR ごとの `.pending` が残る間、履歴を採用しません。同時保存の終了を待ちます。異常終了・形式不正・重複が疑われる場合は履歴一式を保全し、確定済みの控えと撤回日時まで照合します。`.pending` だけの削除や JSON の手修正、履歴を外して初回扱いにする操作は避けます。状態が分からなければ保留を続けます。
+- **承認保存・読戻し失敗（終了7）、保存中・未確定の照会（終了2）**　PR ごとの `.pending` が残る間、履歴を採用しません。同時保存の終了を待ちます。異常終了・形式不正・重複が疑われる場合は履歴一式を保全し、確定済みの控えと撤回日時まで照合します。`.pending` だけの削除や JSON の手修正、履歴を外して初回扱いにする操作は避けます。状態が分からなければ保留を続けます。
 - **本人・権限不明**　通常のアカウントと `Get-Acl` で確認します。本人所有で、本人・SYSTEM・ローカル管理者以外に書込みを許さない領域を使います。リンク・ジャンクション・ハードリンクや一括の権限緩和は避けます。同一ユーザーの任意コードを隔離する仕組みはありません。
 
 ### base 側が比較不能のとき
@@ -108,7 +108,7 @@ Move-Item -LiteralPath $setting -Destination "$setting.$([guid]::NewGuid().ToStr
 
 ### Python の保存先を照合する
 
-`-SetupPython` は Python から見た保存先を表示し、入口からも保存値を読み戻します。`Launcher verified` を確認後、別の端末で `-ShowPython` の `Launcher file` と「Python から見た保存先」を照合します。保存後に終了7、または新しい端末で終了3になった場合は、再設定の前に次を確認します。
+`-SetupPython` は Python から見た保存先を表示し、入口からも保存値を読み戻します。`Launcher verified` を確認後、別の端末で `-ShowPython` の `Launcher file` と「Python から見た保存先」を照合します。終了7なら「設定保存失敗」と「Python は保存したが入口で同じ値を読み戻せない」のどちらかを確認します。新しい端末で終了3になる場合も、再設定の前に次を確認します。
 
 ```powershell
 $setting = Join-Path $env:LOCALAPPDATA 'ShogiAT\python.txt'
@@ -188,31 +188,36 @@ Set-Location -LiteralPath $tool
 
 ### 3. 新しい端末で両入口の再利用を確認する
 
-スタートメニューから新しい Windows PowerShell 5.1 を開きます。手順1で表示した確認用フォルダーの絶対パスを入力します。`.ps1` が制限されている場合は該当行を省き、未実施と記録します。ポリシーの変更は不要です。
+スタートメニューから新しい Windows PowerShell 5.1 を開きます。次のブロックをまとめて実行し、手順1で表示した確認用フォルダーの絶対パスを入力します。`.ps1` が制限されている場合は該当行を省き、未実施と記録します。ポリシーの変更は不要です。
 
 ```powershell
-Set-Location -LiteralPath (Read-Host 'AT1b 確認フォルダーの絶対パス') -ErrorAction Stop
-$here = (Get-Location).Path
-$env:LOCALAPPDATA = (Get-Item -LiteralPath '.\受入 データ' -ErrorAction Stop).FullName
-Remove-Item Env:SHOGI_AT_PYTHON -ErrorAction SilentlyContinue
-$before = Get-ChildItem Env: | Sort-Object Name
-.\scripts\acceptance.cmd -ShowPython
-$LASTEXITCODE
-.\scripts\acceptance.ps1 -ShowPython
-$LASTEXITCODE
+. {
+    Set-Location -LiteralPath (Read-Host 'AT1b 確認フォルダーの絶対パス') -ErrorAction Stop
+    $here = (Get-Location).Path
+    $env:LOCALAPPDATA = (Get-Item -LiteralPath '.\受入 データ' -ErrorAction Stop).FullName
+    Remove-Item Env:SHOGI_AT_PYTHON -ErrorAction SilentlyContinue
+    $before = Get-ChildItem Env: | Sort-Object Name
+    .\scripts\acceptance.cmd -ShowPython
+    $LASTEXITCODE
+    .\scripts\acceptance.ps1 -ShowPython
+    $LASTEXITCODE
+}
 ```
 
 両入口で `Source: python.txt`、選んだ **venv の絶対パス**、`Python 3.12.10`、終了0を確認します。`Launcher file` と「Python から見た保存先」がともに手順2の試験用フォルダー内にあることも確認します。`WindowsApps` や別の実体が出た場合は先に[保存先を照合](#python-の保存先を照合する)します。#94 の明示指定での合格とは別に記録します。
 
 ```powershell
-$env:SHOGI_AT_PYTHON = Join-Path $here 'WindowsApps\python.exe'
-.\scripts\acceptance.cmd -ShowPython
-$LASTEXITCODE
-Remove-Item Env:SHOGI_AT_PYTHON
-.\scripts\acceptance.cmd -SetupPython
-$LASTEXITCODE
-.\scripts\acceptance.cmd -ShowPython
-$LASTEXITCODE
+& {
+    if ($env:LOCALAPPDATA -ne (Join-Path $here '受入 データ')) { throw '試験用の保存先を確認してください' }
+    $env:SHOGI_AT_PYTHON = Join-Path $here 'WindowsApps\python.exe'
+    .\scripts\acceptance.cmd -ShowPython
+    $LASTEXITCODE
+    Remove-Item Env:SHOGI_AT_PYTHON
+    .\scripts\acceptance.cmd -SetupPython
+    $LASTEXITCODE
+    .\scripts\acceptance.cmd -ShowPython
+    $LASTEXITCODE
+}
 ```
 
 再設定の最初の質問は Enter で取り消します。期待する終了順は **3 / 2 / 0**。最後に同じ保存値が使われます。
@@ -234,8 +239,8 @@ $LASTEXITCODE
 $LASTEXITCODE
 ```
 
-- Windows では全73件成功、失敗・スキップ0件が期待値です。#92 の旧版初回 → 同一版 → 修正版初回 → 同一版の新規発行は **1 → 0 → 1 → 0**、全差分は各10件、更新分は2件です。専用テストは照会中の別プロセスでの撤回、base 側の299件・300件・祖先関係なし・一時通信断、結果だけの保存失敗を再現します。
-- 日本語と空白を含む一時プロジェクトに pip なしの venv を作り、ルート入力から選んだ保存値を別プロセスで使います。固定応答で両入口の4モードの判定を照合します。WindowsApps の基盤と Store の転送は模擬です。実際の保存先は手順2・3で確認します。
+- Windows では全78件成功、失敗・スキップ0件が期待値です。#92 の旧版初回 → 同一版 → 修正版初回 → 同一版の新規発行は **1 → 0 → 1 → 0**、全差分は各10件、更新分は2件です。専用テストは照会中の別プロセスでの撤回、保存中の競合、base 側の299件・300件・祖先関係なし・一時通信断、結果だけの保存失敗を再現します。
+- Windows 専用テストでは、子プロセスだけで標準の候補をなくし、PATH 上の Python は WindowsApps の模擬エイリアスだけにします。日本語と空白を含む一時プロジェクトのルートを入力し、`backend\.venv` を選びます。別プロセスで保存値を使い、固定応答で両入口の4モードの判定を照合します。基盤の WindowsApps と Store の転送は模擬です。実際の保存先は手順2・3で確認します。
 - 練習はネット接続なしで #92 の固定応答、一時領域、通常版が拒否する `fixture-review-v1` を使います。全10件と範囲を確認して `y` → 同じ ID で再利用（入力不要）→ `r` で撤回 → 失効照会 → `y` で新 ID を発行します。「練習完了」、履歴2件、終了0、全段階で試験開始なし・受入未判定を確認します。
 - 練習冒頭の一時フォルダーを次に入力します。2件とも本人・所有者・練習形式が `True` で、本人・SYSTEM・管理者以外に書込みを許していないことを確認します。
 
