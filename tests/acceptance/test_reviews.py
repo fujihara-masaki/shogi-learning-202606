@@ -4,6 +4,7 @@ import os
 import unittest
 from concurrent.futures import ThreadPoolExecutor
 from copy import deepcopy
+from pathlib import Path
 from threading import Barrier
 from unittest.mock import patch
 
@@ -369,6 +370,44 @@ class ReviewTests(FixedResponses):
             self.perform("保留", 7)
         self.assertEqual(self.query()["approval"], "保存中・未確定")
         self.perform("保留", 2)
+
+    def fail_result_only(self, option, answer, filename):
+        replace = Path.replace
+
+        def fail(path, target):
+            if target.name == filename and target.parent.parent == self.root / "runs":
+                raise PermissionError
+            return replace(path, target)
+
+        with patch.object(inquiry, "interactive", return_value=True), \
+                patch("builtins.input", return_value=answer), patch.object(Path, "replace", fail):
+            code, text = self.run_cli("-PR", "92", option)
+        self.assertEqual(code, 7)
+        self.assertNotIn("記録未確定", text)
+        last = text.splitlines()[-1]
+        self.assertIn("照会結果の保存に失敗", last)
+        self.assertIn(r".\scripts\acceptance.cmd -PR 92 -PlanOnly", last)
+        record, = self.records()
+        self.assertIn(record["review_id"], last)
+        result, _, _ = self.saved_query()
+        self.assertEqual(result["review_id"], record["review_id"])
+        return last, result
+
+    def test_report_failure_after_issue_keeps_the_same_review(self):
+        last, result = self.fail_result_only(ISSUE, "y", "result.md")
+        self.assertIn("承認は発行済み", last)
+        self.assertEqual(result["approval"], "有効")
+        reuse = self.perform("再利用", interactive=False)
+        self.assertEqual(reuse["review_id"], result["review_id"])
+        self.assertEqual(len(self.records()), 1)
+
+    def test_report_failure_after_revoke_keeps_revocation(self):
+        issued = self.perform("発行")
+        last, result = self.fail_result_only(REVOKE, "r", "result.json")
+        self.assertIn("承認は撤回済み", last)
+        self.assertEqual(result["review_id"], issued["review_id"])
+        self.assertEqual(result["approval"], "失効")
+        self.assertTrue(result["previous"]["revoked_at"])
 
     def test_failed_write_leaves_no_usable_approval(self):
         with patch.object(os, "fsync", side_effect=PermissionError):

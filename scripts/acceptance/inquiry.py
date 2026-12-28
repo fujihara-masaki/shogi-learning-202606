@@ -395,7 +395,11 @@ def main(args):
     try:
         directory = save(root, result, text)
     except (OSError, ValueError):
-        print(f"保存失敗・記録未確定  {root / 'runs' / query_id}  権限・空き容量を確認")
+        print(f"照会結果の保存失敗  {root / 'runs' / query_id}  権限・空き容量を確認")
+        # These decisions are set only after publication and readback finish.
+        if result["decision"] in ("発行", "撤回"):
+            print(f"承認は{result['decision']}済み（レビューID {result['review_id']}）。"
+                  f"照会結果の保存に失敗。 .\\scripts\\acceptance.cmd -PR {pr} -PlanOnly で確認")
         return 7
     print(f"保存先  {directory}  (result.md / result.json)")
     return code
