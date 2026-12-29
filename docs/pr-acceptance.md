@@ -36,7 +36,7 @@ Set-Location -LiteralPath $tool
 ```
 
 1. インストール済みの **Python 3.12 以上**を使います。標準ライブラリだけで動作し、`py`、仮想環境の有効化、管理者権限、ポリシー変更は不要です。候補は `SHOGI_AT_PYTHON`、保存値、ユーザーと Program Files の標準インストール先（3.12〜3.15）です。候補の列挙中は Python を実行しません。
-2. `WindowsApps` の起動用別名しか検索に出ない場合も、信頼済みの既存プロジェクトのルートをドライブ名から**引用符なし**で入力できます。`backend\.venv\Scripts\python.exe` と `.venv\Scripts\python.exe` から番号で選びます。`python.exe` の絶対パスを直接入力する方法もあります。対象 PR の実行ファイルは選ばないでください。PATH や現在位置からの自動採用はありません。
+2. **信頼済みの既存プロジェクトのルート**をドライブ名から引用符なしで入力し、`backend\.venv\Scripts\python.exe` または `.venv\Scripts\python.exe` を番号で選ぶ方法を推奨します。検索結果が `WindowsApps` の起動用別名だけの場合も使えます。`python.exe` を直接指定するときは途中の `.\` や重複区切りを含まない絶対パスを使います。対象 PR の実行ファイルは選ばないでください。PATH や現在位置からの自動採用はありません。
 3. 選んだ実体だけを `-I -S -B` で起動します。絶対パスとバージョンを確認して `y` と Enter で保存します。基盤の Python が WindowsApps にあっても、起動確認できた venv のパスをそのまま保存します。既存 venv に依存を追加しません。将来の対象 PR 用環境とは別です。
 4. 新しい PowerShell で `.\scripts\acceptance.cmd -ShowPython` を実行します。`Source: python.txt` と選んだ実体が出れば設定完了です。新しいウィンドウでも管理ツールの更新後でも同じ設定を使えます。
 
@@ -84,10 +84,16 @@ Move-Item -LiteralPath $setting -Destination "$setting.$([guid]::NewGuid().ToStr
 
 最新の記録だけを再利用します。対応表の版だけの変更や base だけの更新も再承認です。W の準備状況や照会 ID の変化は対象外です。旧記録の自動移行はありません。新しい ID の連番で同じ秒の順序を区別し、乱数で衝突を避けます。旧版への差戻しで同じ条件の古い未撤回記録がある場合、重複発行を保留します。`-RevokeReview` の対象を確かめてから撤回・再承認します。
 
+#### 旧版を撤回したときの確認
+
+`-PlanOnly` が示すのは**最後に発行した記録**です。A を承認し、次に B を承認した後、PR が A に戻ったところで A を撤回すると、通常照会には B が「不一致」と表示されます。A だけが失効し、B は未撤回のままです。**別の ID が出ても、撤回を繰り返さないでください。**
+
+必要な場合だけ、撤回時に表示された A の head とレビュー ID を使い、`%LOCALAPPDATA%\ShogiAT\reviews\1267248811\<PR>\<head>\<review-id>.json` を読み取り専用で開きます。`review_id`、`target.head` が対象と一致し、`revoked_at` に撤回日時が入っていることを確認します。対象が確認できない、A が有効扱いになる、B も失効する場合は、履歴を保全して操作を止めます。
+
 ### 照会・保存の保留からの復旧
 
-- **再照合が必要（終了2）**　番号だけの照会と `-PlanOnly` も、最後の GitHub 応答後に本人・履歴・保存状態を再確認します。照会中の撤回や保存直前の競合があれば、照会結果は `query_ok=false`、操作は「保留」です。確定した PR 全差分と予定は残し、古い承認や未確定のレビュー ID は結果に載せません。保存完了を待ち、`-PR 123 -PlanOnly` で再照会します。撤回済みなら「失効」と撤回日時を確認します。
-- **照会結果だけの保存失敗（終了7）**　最終行に「承認は発行済み」または「承認は撤回済み」とレビュー ID がある場合、承認の保存と読戻しは完了しています。照会 ID のフォルダーは Markdown と JSON が両方そろった時点で確定します。`runs` の権限と空き容量を確認し、表示された `-PlanOnly` で同じ ID と「有効」または「失効」を確認します。発行・撤回を繰り返す必要はありません。
+- **再照合が必要（終了2）**　番号だけの照会と `-PlanOnly` も、最後の GitHub 応答後に本人・履歴・保存状態を再確認します。照会中の撤回や保存直前の競合があれば、照会結果は `query_ok=false`、操作は「保留」です。確定した PR 全差分と予定は残し、古い承認や未確定のレビュー ID は結果に載せません。保存完了を待ち、`-PR 123 -PlanOnly` で再照会します。撤回した ID が最新のときは「失効」と撤回日時を確認します。
+- **照会結果だけの保存失敗（終了7）**　「承認は発行済み」または「承認は撤回済み」と ID が表示されたら、承認履歴の保存・読戻しは完了しています。**発行や撤回を繰り返さないでください。** `runs` の権限と空き容量を確認し、`-PlanOnly` は最新の発行記録の照会に使います。以前の ID は[旧版を撤回したときの確認](#旧版を撤回したときの確認)を参照してください。
 - **承認保存・読戻し失敗（終了7）、保存中・未確定の照会（終了2）**　PR ごとの `.pending` が残る間、履歴を採用しません。同時保存の終了を待ちます。異常終了・形式不正・重複が疑われる場合は履歴一式を保全し、確定済みの控えと撤回日時まで照合します。`.pending` だけの削除や JSON の手修正、履歴を外して初回扱いにする操作は避けます。状態が分からなければ保留を続けます。
 - **本人・権限不明**　通常のアカウントと `Get-Acl` で確認します。本人所有で、本人・SYSTEM・ローカル管理者以外に書込みを許さない領域を使います。リンク・ジャンクション・ハードリンクや一括の権限緩和は避けます。同一ユーザーの任意コードを隔離する仕組みはありません。
 
@@ -137,35 +143,41 @@ try {
 
 一般権限の **Windows PowerShell 5.1** を使います。受入用の2つのウィンドウだけで `LOCALAPPDATA` を同じ試験用フォルダーに向け、普段の設定・履歴と分けます。永続設定の変更や実 PR への承認は不要です。個人パスやアカウント名を共有しないでください。
 
-| 短い確認手順 | 合格の目安 |
+| #95 の実機確認 | 判定の目安 |
 | --- | --- |
 | 1つ目の端末で手順1・2を実行。既存プロジェクトのルートを入力し `backend\.venv` を選択 | 未設定で終了3、保存で終了0。`Launcher verified` を確認して閉じる |
-| 新しい端末で手順3を実行。両入口から `-ShowPython` | どちらも `Source: python.txt`、同じ venv、Python 3.12.10、終了0。不正指定・取消の後も保存値を維持 |
-| 同じ端末で手順4の専用テストと固定応答の練習、手順5のマージ済み #93 の確認 | 専用テストの失敗・スキップなし。練習は `y → 入力不要 → r → 失効照会 → y`。#93 は承認対象外。対象アプリの試験は全モードで開始なし |
+| 新しい端末で手順3の最初のブロックを実行 | `.cmd` で `Source: python.txt`、選んだ venv、終了0。許可済みの `.ps1` も同じ結果 |
+| 手順4で専用テストと練習を各1回実施 | 必須項目の失敗なし。本人・権限を確認。練習は `y → 入力不要 → r → 失効照会 → y`。対象アプリの試験開始なし |
 
-想定と違う場合はその場で止め、保存先の違いは[設定を上書きせずに確認](#python-の保存先を照合する)します。手順6の普段使いへの反映は任意です。
+[計画の完了条件](pr-acceptance-automation-plan.md#at1b-の完了条件と分割判断)に沿って判定します。設定の再利用だけが失敗した場合は、[保存先の診断](#python-の保存先を照合する)と手順3の代替確認へ進みます。起動した実体、本人、履歴の場所や権限を確認できない場合は保留します。手順5は通信の確認、手順6は普段使いへの反映で、いずれも任意です。
 
 ### 1. 新しいフォルダーで #95 を確認する
 
-Git for Windows で管理ツールとテストの版を取得します。表示された完全な SHA を**今回の修正報告の最終 head**と照合します。初回レビュー版 `336830c` は修正前です。不一致なら実行せず [#95 のコミット一覧](https://github.com/fujihara-masaki/shogi-learning-202606/pull/95/commits)を確認してください。表示した `$tool` は次のウィンドウでも使います。
+Git for Windows で [#95 の現在の head](https://github.com/fujihara-masaki/shogi-learning-202606/pull/95/commits) を別フォルダーに取得し、GitHub の参照と照合します。取得した SHA と `$tool` の場所を控えます。PR 本文に古い SHA が残っていても、取得版と GitHub の head が一致していれば、その版の内容を確認して進めます。
 
 ```powershell
-$tool = Join-Path $env:LOCALAPPDATA ("AT1b 確認 " + [guid]::NewGuid().ToString('N'))
-New-Item -ItemType Directory -Path $tool -ErrorAction Stop | Out-Null
-git -C $tool init -q
-if ($LASTEXITCODE -ne 0) { throw '確認用リポジトリの作成失敗' }
-git -C $tool fetch --depth=1 --no-tags https://github.com/fujihara-masaki/shogi-learning-202606.git refs/pull/95/head
-if ($LASTEXITCODE -ne 0) { throw '取得失敗' }
-$revision = git -C $tool rev-parse --verify FETCH_HEAD
-$revision
-$tool
+. {
+    $tool = Join-Path $env:LOCALAPPDATA ("AT1b 確認 " + [guid]::NewGuid().ToString('N'))
+    New-Item -ItemType Directory -Path $tool -ErrorAction Stop | Out-Null
+    $repo = 'https://github.com/fujihara-masaki/shogi-learning-202606.git'
+    $ref = 'refs/pull/95/head'
+    git -C $tool init -q
+    if ($LASTEXITCODE -ne 0) { throw '確認用リポジトリの作成失敗' }
+    git -C $tool fetch --depth=1 --no-tags $repo $ref
+    if ($LASTEXITCODE -ne 0) { throw '取得失敗' }
+    $revision = git -C $tool rev-parse --verify FETCH_HEAD
+    if ($LASTEXITCODE -ne 0) { throw '取得した SHA を確認できません' }
+    $remote = git ls-remote --exit-code $repo $ref
+    if ($LASTEXITCODE -ne 0 -or ($remote -split '\s+')[0] -ne $revision) { throw 'GitHub の head と照合できません' }
+    git -C $tool checkout $revision -- scripts tests/acceptance docs/pr-acceptance.md
+    if ($LASTEXITCODE -ne 0) { throw '確認用ファイルの取得失敗' }
+    Set-Location -LiteralPath $tool -ErrorAction Stop
+    $revision
+    $tool
+}
 ```
 
-```powershell
-git -C $tool checkout $revision -- scripts tests/acceptance docs/pr-acceptance.md
-if ($LASTEXITCODE -ne 0) { throw '確認用ファイルの取得失敗' }
-Set-Location -LiteralPath $tool
-```
+照合に失敗したら、取得中の更新や通信状態を確認するまで実行を保留します。確認後の変更が文書や PR 本文だけで、コード・テスト・利用条件が同じなら、確認済み SHA とその後の差分を残します。同じ実機確認を繰り返す必要はありません。
 
 ### 2. 普段の設定を使わずに初期設定する
 
@@ -183,8 +195,8 @@ Set-Location -LiteralPath $tool
 }
 ```
 
-- 信頼済みの既存プロジェクトの**ルート**を引用符なしで入力します。日本語と空白を含むパスも使えます。`backend\.venv\Scripts\python.exe` の番号を選び、絶対パスと **Python 3.12.10** を確認して `y` で保存します。実際の venv に変更は加えません。
-- Python 側の保存先と `Launcher verified` の場所が一致し、終了0であることを確認します。問題があれば[保存先の照合](#python-の保存先を照合する)へ進んでください。ウィンドウを閉じます。
+- 信頼済みの既存プロジェクトの**ルート**を引用符なしで入力します。日本語と空白を含むパスも使えます。`backend\.venv\Scripts\python.exe` の番号を選び、絶対パスとバージョン（#94 の実測は Python 3.12.10、必要条件は 3.12 以上）を確認して `y` で保存します。実際の venv に変更は加えません。
+- Python 側の保存先と `Launcher verified` の場所が一致し、終了0であることを確認します。保存先を記録してウィンドウを閉じます。失敗したら[保存先の照合](#python-の保存先を照合する)で原因を確認し、手順3の代替確認が可能か判定します。
 
 ### 3. 新しい端末で両入口の再利用を確認する
 
@@ -204,7 +216,11 @@ Set-Location -LiteralPath $tool
 }
 ```
 
-両入口で `Source: python.txt`、選んだ **venv の絶対パス**、`Python 3.12.10`、終了0を確認します。`Launcher file` と「Python から見た保存先」がともに手順2の試験用フォルダー内にあることも確認します。`WindowsApps` や別の実体が出た場合は先に[保存先を照合](#python-の保存先を照合する)します。#94 の明示指定での合格とは別に記録します。
+確認した各入口で `Source: python.txt`、選んだ **venv の絶対パス**、手順2と同じバージョン、終了0を確認します。`Launcher file` と「Python から見た保存先」がともに手順2の試験用フォルダー内にあることも確認します。`WindowsApps` や別の実体が出た場合は先に[保存先を照合](#python-の保存先を照合する)します。#94 の明示指定での合格とは別に記録します。
+
+**同じ venv を確認できたら[手順4](#4-専用テストと対話練習)へ進みます。** 設定の再利用だけが失敗した場合は[代替確認](#設定の再利用だけが失敗した場合)へ進みます。
+
+**任意の追加確認**　不正な明示指定と再設定の取消は専用テストで確認します。以下は手動で再現するときだけ使います。
 
 ```powershell
 & {
@@ -222,9 +238,24 @@ Set-Location -LiteralPath $tool
 
 再設定の最初の質問は Enter で取り消します。期待する終了順は **3 / 2 / 0**。最後に同じ保存値が使われます。
 
+#### 設定の再利用だけが失敗した場合
+
+試験用の新しい端末で手順3の最初のブロックを実施し、`$here` と試験用の `LOCALAPPDATA` が設定された状態で使います。保存先の相違が Python 設定以外にも及ぶ、権限不足の原因が不明、別の Python が起動した場合はここで止めます。
+
+```powershell
+& {
+    if ($env:LOCALAPPDATA -ne (Join-Path $here '受入 データ')) { throw '試験用の保存先を確認してください' }
+    $env:SHOGI_AT_PYTHON = Read-Host '信頼済み venv の python.exe の絶対パス（引用符なし）'
+    .\scripts\acceptance.cmd -ShowPython
+    if ($LASTEXITCODE -ne 0) { throw '管理用 Python を確認できません' }
+}
+```
+
+`Source: SHOGI_AT_PYTHON` と選んだ venv を確認します。許可済みなら `.ps1` も確認します。手順4では設定ファイルを読む最初のブロックを省き、`$python = $env:SHOGI_AT_PYTHON` を使います。実際に使った Python と手順4での本人・履歴の保護を確認できた場合だけ「明示指定で確認、設定の再利用は未達」と記録し、補足 PR で対応します。明示指定はこの端末に限ります。
+
 ### 4. 専用テストと対話練習
 
-表示済みの実体と `$python` が一致することを確認して実行します。`.ps1` が使えない場合だけ全件テストの末尾に `-k test_windows_cmd` を付け、両入口の一致は未確認と記録します。
+通常は下の最初のブロックで実行ファイルを取得します。代替確認では上記の明示指定を使います。表示済みの実体と `$python` が一致することを確認して全件を実行します。`.ps1` が実行ポリシーで使えない場合だけ、テストコマンドの末尾に `-k test_windows_cmd` を付けます。現行版では5件に絞る操作です。全件合格とせず、同じ版の OS 非依存の専用テスト結果と合わせて判定し、両入口の一致は未確認と記録します。
 
 ```powershell
 $setting = Join-Path $env:LOCALAPPDATA 'ShogiAT\python.txt'
@@ -239,10 +270,10 @@ $LASTEXITCODE
 $LASTEXITCODE
 ```
 
-- Windows では全78件成功、失敗・スキップ0件が期待値です。#92 の旧版初回 → 同一版 → 修正版初回 → 同一版の新規発行は **1 → 0 → 1 → 0**、全差分は各10件、更新分は2件です。専用テストは照会中の別プロセスでの撤回、保存中の競合、base 側の299件・300件・祖先関係なし・一時通信断、結果だけの保存失敗を再現します。
+- 全件の成功を目指し、失敗・スキップは原因と影響を記録します。必須の未確認や失敗があれば保留します。テストの件数自体は合否条件にしません。#92 の旧版初回 → 同一版 → 修正版初回 → 同一版の新規発行は **1 → 0 → 1 → 0**、全差分は各10件、更新分は2件です。専用テストは照会中の別プロセスでの撤回、保存中の競合、base 側の299件・300件・祖先関係なし・一時通信断、結果だけの保存失敗を再現します。
 - Windows 専用テストでは、子プロセスだけで標準の候補をなくし、PATH 上の Python は WindowsApps の模擬エイリアスだけにします。日本語と空白を含む一時プロジェクトのルートを入力し、`backend\.venv` を選びます。別プロセスで保存値を使い、固定応答で両入口の4モードの判定を照合します。基盤の WindowsApps と Store の転送は模擬です。実際の保存先は手順2・3で確認します。
 - 練習はネット接続なしで #92 の固定応答、一時領域、通常版が拒否する `fixture-review-v1` を使います。全10件と範囲を確認して `y` → 同じ ID で再利用（入力不要）→ `r` で撤回 → 失効照会 → `y` で新 ID を発行します。「練習完了」、履歴2件、終了0、全段階で試験開始なし・受入未判定を確認します。
-- 練習冒頭の一時フォルダーを次に入力します。2件とも本人・所有者・練習形式が `True` で、本人・SYSTEM・管理者以外に書込みを許していないことを確認します。
+- `test_windows_cmd_real_identity_and_file_acl` と練習で本人・権限を確認します。下の ACL 一覧は、追加で所有者や書込み権限を確認する場合に使います。練習冒頭の一時フォルダーを入力し、2件とも本人・所有者・練習形式が `True` で、本人・SYSTEM・管理者以外に書込みを許していないことを確認します。
 
 ```powershell
 $practice = Read-Host '練習の一時フォルダー'
@@ -255,7 +286,7 @@ Get-ChildItem -LiteralPath (Join-Path $practice 'ShogiAT\reviews') -Recurse -Fil
 }
 ```
 
-### 5. マージ済み #93 を照会する
+### 5. マージ済み #93 を照会する（任意）
 
 ```powershell
 .\scripts\acceptance.cmd -PR 93 -PlanOnly
@@ -268,11 +299,13 @@ Compare-Object $before (Get-ChildItem Env: | Sort-Object Name) -Property Name,Va
 (Get-Location).Path -eq $here
 ```
 
-許可されていれば `.cmd` を `.ps1` に置き換えて繰り返します。各入口で **0 / 2 / 2**、環境変数差分なし、作業位置 `True` が期待値です。#93 はマージ済み、head `b5fe9c8`、全差分2件、承認照合対象外です。毎回別の照会 ID で試験用の `runs` に Markdown と JSON が残り、承認の入力や発行はありません。
+入口間の差を調べるときだけ、許可された `.ps1` でも実施します。通常の手順では **0 / 2 / 2**、環境変数差分なし、作業位置 `True` が期待値です。#93 はマージ済み、head `b5fe9c8`、全差分2件、承認照合対象外です。有効な番号の照会では毎回別の照会 ID で試験用の `runs` に Markdown と JSON が残り、承認の入力や発行はありません。明示指定で代替確認した場合、環境変数差分には自分で設定した `SHOGI_AT_PYTHON` が含まれます。通信障害による未実施と、閉鎖済み PR を誤承認する不具合は区別します。
 
 ### 6. 試験を終える・普段使いに反映する
 
-確認用のウィンドウを閉じると試験用の環境変数は消えます。試験用フォルダーは証拠の確認まで保持します。通常の設定・履歴の復元は不要です。**普段使いへの反映は別操作です。** 採用する場合だけ、新しい端末で確認済みの管理ツールを配置し、通常の `LOCALAPPDATA` で `-SetupPython` と別端末の `-ShowPython` を行います。試験用の設定・履歴はコピーしません。
+確認用のウィンドウを閉じると試験用の環境変数は消えます。試験用フォルダーは証拠の確認まで保持します。通常の設定・履歴の復元は不要です。
+
+**普段使いへの反映は任意です。** 明示指定だけで確認した場合は、設定の再利用を確認できるまで反映を見送ります。採用する場合だけ、新しい端末で確認済みの管理ツールを配置し、通常の `LOCALAPPDATA` で `-SetupPython` と別端末の `-ShowPython` を行います。試験用の設定・履歴はコピーしません。
 
 ## AT2a への引継ぎ
 
