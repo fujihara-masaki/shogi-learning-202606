@@ -124,7 +124,9 @@ exit /b
 :absolute
 if "!atPython:~0,1!"=="" exit /b 1
 if not "!atPython:~1,2!"==":\" exit /b 1
-if not "!atPython:"=!"=="!atPython!" exit /b 1
+rem Keep the literal quote out of the IF comparison parsed by cmd.exe.
+set "atWithoutQuotes=!atPython:"=!"
+if not "!atWithoutQuotes!"=="!atPython!" exit /b 1
 if not "!atPython:/=!"=="!atPython!" exit /b 1
 if /i not "!atPython:\WindowsApps\=!"=="!atPython!" exit /b 1
 exit /b 0
