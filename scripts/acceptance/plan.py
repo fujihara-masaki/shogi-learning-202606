@@ -1,4 +1,4 @@
-"""Reviewed, local AT1a catalogue. No commands are read from the target."""
+"""Reviewed, local acceptance catalogue. No commands are read from the target."""
 from fnmatch import fnmatchcase
 from pathlib import PurePosixPath
 
@@ -87,7 +87,11 @@ def make_plan(files):
     return {
         "provisional": files is None,
         "scope": scope, "matched": matched, "unregistered": unknown,
-        "preparation": "独立 clone、専用 venv・pip、npm ci、Chromium、隔離 fixture（AT2 未実装）",
+        "preparation": "GitHub から独立 clone、専用 venv・pip（PyPI・requirements.txt）、"
+                       "npm ci（npm registry・package-lock.json）、Playwright 配布元の対応 Chromium、"
+                       "隔離 fixture。ビルド・導入スクリプトの実行を含む予定（AT2 未実装）",
+        "criteria": {"common-all": "隔離した共通5工程の全件成功・停止と記録の確認",
+                     **({"UI1-A": "一覧の連続入力・候補・直接開始と復帰を確認"} if matched else {})},
         "common": COMMON, "additional": additional,
         "reference_tests": UI1_REFERENCE_TESTS if matched else {},
         "manual": {key: MANUAL[key] for key in manual},

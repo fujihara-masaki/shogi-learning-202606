@@ -71,6 +71,24 @@ def comparison(old, new, files):
     }
 
 
+def pr92_responses(pr, files):
+    head = pr["head"]["sha"]
+    return {
+        "/pulls/92": pr,
+        f"/git/commits/{head}": {"sha": head, "tree": {"sha": TREES[head]}},
+        "/pulls/92/files?per_page=100&page=1": files,
+    }
+
+
+def install_pr92_responses(program, pr, files):
+    """Replace only the HTTP boundary in a disposable copy of the CLI."""
+    program.write_text(
+        "import github_read\n"
+        f"responses = {pr92_responses(pr, files)!r}\n"
+        "github_read.get = lambda path: (responses[path], '')\n"
+        + program.read_text(encoding="utf-8"), encoding="utf-8")
+
+
 def review(head=FINAL):
     return {
         "schema": "local-review-v1", "review_id": "R1", "user_id": USER,
@@ -88,7 +106,7 @@ def review(head=FINAL):
     }
 
 
-class InquiryTests(unittest.TestCase):
+class FixedResponses(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory(prefix="照会 テスト ")
         self.addCleanup(temp.cleanup)
@@ -155,6 +173,12 @@ class InquiryTests(unittest.TestCase):
         self.assertIn("照会のみ・自動試験なし", text)
         return data, text, md
 
+    @staticmethod
+    def many(n):
+        return [{"filename": f"docs/{i}.md", "status": "added"} for i in range(n)]
+
+
+class InquiryTests(FixedResponses):
     def test_ui1_review_separates_reference_tests(self):
         path = self.put(review())
         before = path.read_bytes()
@@ -399,10 +423,6 @@ class InquiryTests(unittest.TestCase):
             self.assertIn(label, text)
         self.assertIn("new.txt", self.query()["plan"]["unregistered"])
 
-    @staticmethod
-    def many(n):
-        return [{"filename": f"docs/{i}.md", "status": "added"} for i in range(n)]
-
     def test_pages_and_zero(self):
         for n in (0, 100, 101, 203):
             self.pr["changed_files"] = n
@@ -483,10 +503,12 @@ class InquiryTests(unittest.TestCase):
         for options in ([], ["-PR"], ["92"], ["-PR", "92", "-other"],
                         ["-PR", "92", "-PlanOnly", "-Manual"], ["-PR", "92", "-PR", "92"]):
             self.assertEqual(self.run_cli(*options)[0], 2)
-        for option in ("-ReviewAndRun", "-Manual"):
-            code, text = self.run_cli("-PR", "92", option)
-            self.assertEqual(code, 2)
-            self.assertIn("未実装", text)
+        for first in ("-PlanOnly", "-ReviewAndRun", "-RevokeReview"):
+            for second in ("-PlanOnly", "-ReviewAndRun", "-RevokeReview", "-Manual"):
+                self.assertEqual(self.run_cli(first, "-PR", "92", second)[0], 2)
+        code, text = self.run_cli("-PR", "92", "-Manual")
+        self.assertEqual(code, 2)
+        self.assertIn("未実装", text)
         self.api.assert_not_called()
         self.assertFalse(self.root.exists())
 
@@ -541,22 +563,11 @@ class InquiryTests(unittest.TestCase):
         self.check_entry("ps1")
 
     def check_entry(self, launcher):
-        # Replace only the HTTP boundary in a disposable tool copy. There is
-        # deliberately no test switch or configurable API URL in the real CLI.
         scripts = self.local / "管理 用" / "scripts"
         ignore = shutil.ignore_patterns("*.ps1") if launcher == "cmd" else None
         shutil.copytree(SCRIPTS, scripts, ignore=ignore)
         program = scripts / "acceptance" / "__main__.py"
-        responses = {
-            "/pulls/92": self.pr,
-            f"/git/commits/{FINAL}": {"sha": FINAL, "tree": {"sha": TREES[FINAL]}},
-            "/pulls/92/files?per_page=100&page=1": self.files,
-        }
-        program.write_text(
-            "import github_read\n"
-            f"responses = {responses!r}\n"
-            "github_read.get = lambda path: (responses[path], '')\n"
-            + program.read_text(encoding="utf-8"), encoding="utf-8")
+        install_pr92_responses(program, self.pr, self.files)
         env = dict(os.environ, SHOGI_AT_PYTHON=sys.executable)
         cwd = self.local / "通常 環境"
         cwd.mkdir()
@@ -571,13 +582,14 @@ class InquiryTests(unittest.TestCase):
             entry = [sys.executable, "-I", "-S", "-B", str(program.parent)]
         for args, expected in ((["-PR", "92", "-PlanOnly"], 0), (["-PR", "92"], 0),
                                (["-PR", "0"], 2), (["-PR", "92", "-Manual"], 2),
-                               (["-PR", "92", "-ReviewAndRun"], 2)):
+                               (["-PR", "92", "-ReviewAndRun"], 2),
+                               (["-PR", "92", "-RevokeReview"], 2)):
             with self.subTest(args=args):
                 proc = subprocess.run(entry + args, cwd=cwd, env=env,
-                                      capture_output=True, timeout=20)
+                                      input=b"y\n", capture_output=True, timeout=20)
                 self.assertEqual(proc.returncode, expected, proc.stderr)
         reports = list(self.root.glob("runs/*/result.json"))
-        self.assertEqual(len(reports), 2)
+        self.assertEqual(len(reports), 4)
         for file in reports:
             result = json.loads(file.read_text(encoding="utf-8"))
             self.assertEqual(result["approval"], "未登録")
