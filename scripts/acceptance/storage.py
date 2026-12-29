@@ -90,7 +90,7 @@ def check_acl(path):
             sid = sid_string(LPVOID(ace.value + 8))
             if kind == 1:
                 require(not (mask & 0x500F01FF))  # cannot prove access through deny entries
-            elif sid == me:
+            elif sid in (me, "S-1-3-4"):  # OWNER RIGHTS applies to the verified owner above.
                 granted |= mask
             elif sid not in permitted:
                 # Generic write/all, DELETE, WRITE_DAC/OWNER and file mutation bits.
