@@ -89,7 +89,10 @@ def make_plan(files):
         "scope": scope, "matched": matched, "unregistered": unknown,
         "preparation": "GitHub から独立 clone、専用 venv・pip（PyPI・requirements.txt）、"
                        "npm ci（npm registry・package-lock.json）、Playwright 配布元の対応 Chromium、"
-                       "隔離 fixture。ビルド・導入スクリプトの実行を含む予定（AT2a は独立コピー・初期検査まで）",
+                       "隔離 fixture。ビルド・導入処理を含む予定。AT2b は管理側固定の3ファイル、"
+                       "Python 3.12 以上・同梱 pip・下限以上の wheel と推移依存、"
+                       "Node 20.19+（20系）/22.13+（22系）/24 以上、npm ci（scripts 無効）、"
+                       "lock 固定の Playwright・Chromium まで",
         "criteria": {"common-all": "隔離した共通5工程の全件成功・停止と記録の確認",
                      **({"UI1-A": "一覧の連続入力・候補・直接開始と復帰を確認"} if matched else {})},
         "common": COMMON, "additional": additional,

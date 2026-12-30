@@ -1,9 +1,10 @@
 """One private, non-inherited job per command. Never look up a process to kill by PID."""
 import ctypes as c
-from ctypes.wintypes import DWORD, HANDLE, LONG
+import socket
+from ctypes.wintypes import BOOL, DWORD, HANDLE, LONG
 
 kernel = c.WinDLL("kernel32", use_last_error=True)
-for name in ("CreateJobObjectW", "CreateToolhelp32Snapshot", "OpenThread"):
+for name in ("CreateJobObjectW", "CreateToolhelp32Snapshot", "OpenThread", "OpenJobObjectW", "OpenProcess"):
     getattr(kernel, name).restype = HANDLE
 kernel.ResumeThread.restype = DWORD
 
@@ -27,8 +28,12 @@ class ThreadEntry(c.Structure):
 
 
 def creation_time(process):
+    return created(HANDLE(int(process._handle)))
+
+
+def created(handle):
     times = (c.c_uint64 * 4)()
-    check(kernel.GetProcessTimes(HANDLE(int(process._handle)), *(
+    check(kernel.GetProcessTimes(handle, *(
         c.byref(times, i * 8) for i in range(4))))
     return times[0]  # FILETIME, 100 ns since 1601 UTC
 
@@ -58,8 +63,11 @@ def resume(process):
 
 
 class Job:
-    def __init__(self):
-        self.handle = HANDLE(check(kernel.CreateJobObjectW(None, None)))
+    def __init__(self, name=None):
+        self.handle = HANDLE(check(kernel.CreateJobObjectW(None, name)))
+        if name and c.get_last_error() == 183:
+            self.close()
+            raise OSError("job already exists")
         self.assigned = False
         try:
             limits = Limits(flags=0x2000)  # JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
@@ -83,3 +91,49 @@ class Job:
 
     def close(self):
         check(kernel.CloseHandle(self.handle))
+
+
+def join_runtime(name):
+    """Called by the real interpreter, before site initialization or pip."""
+    job = HANDLE(check(kernel.OpenJobObjectW(1, False, name)))  # ASSIGN_PROCESS
+    try:
+        check(kernel.AssignProcessToJobObject(job, HANDLE(-1)))
+        return created(HANDLE(-1))
+    finally:
+        kernel.CloseHandle(job)
+
+
+def member(handle, job):
+    result = BOOL()
+    check(kernel.IsProcessInJob(handle, job, c.byref(result)))
+    return bool(result.value)
+
+
+def observe(pid):
+    # Query and wait only. No permission to terminate a process looked up by PID.
+    return HANDLE(check(kernel.OpenProcess(0x101000, False, pid)))
+
+
+def exited(handle, milliseconds):
+    result = kernel.WaitForSingleObject(handle, milliseconds)
+    check(result in (0, 258))
+    return result == 0
+
+
+def listener_pids(port):
+    table = c.WinDLL("iphlpapi").GetExtendedTcpTable
+    size = DWORD()
+    # AF_INET, TCP_TABLE_OWNER_PID_LISTENER, MIB_TCPROW_OWNER_PID (6 DWORDs)
+    for _ in range(3):
+        check(table(None, c.byref(size), False, socket.AF_INET, 3, 0) == 122)
+        buf = c.create_string_buffer(size.value)
+        if table(buf, c.byref(size), False, socket.AF_INET, 3, 0) == 0:
+            count = DWORD.from_buffer(buf).value
+            check(4 + 24 * count <= size.value)
+            owners = []
+            for i in range(count):
+                state, address, raw, _, _, owner = (DWORD * 6).from_buffer(buf, 4 + i * 24)
+                if state == 2 and address == 0x0100007f and socket.ntohs(raw & 0xffff) == port:
+                    owners.append(owner)
+            return owners
+    raise OSError("unknown listener")

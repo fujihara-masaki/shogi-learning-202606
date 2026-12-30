@@ -30,7 +30,7 @@ def git(folder, *args):
                                    cwd=folder, env=env).decode().strip()
 
 
-def fixture(folder):
+def fixture(folder, materials=None):
     folder.mkdir()
     git(folder, "init", "-q", "--template=", "-b", "integration")
     for name in ("消す.txt", "旧 名", "tracked"):
@@ -46,10 +46,14 @@ def fixture(folder):
              {"filename": "tracked", "status": "modified"}]
     for name, content in (("backend/.env.example", "DB=example"),
                           ("backend/tests/fixtures/yaneuraou_book_sample.db", "sample"),
-                          (".gitignore", ".env\nignored/\n"), (".gitattributes", "tracked filter=trap\n"),
+                          (".gitignore", ".env\nignored/\n.venv/\nnode_modules/\n"), (".gitattributes", "tracked filter=trap\n"),
                           ("scripts/acceptance/__main__.py", "raise SystemExit(99)")):
         (folder / name).parent.mkdir(parents=True, exist_ok=True)
         (folder / name).write_bytes(content.encode())
+        files.append({"filename": name, "status": "added"})
+    for name, blob in (materials or {}).items():
+        (folder / name).parent.mkdir(parents=True, exist_ok=True)
+        (folder / name).write_bytes(blob)
         files.append({"filename": name, "status": "added"})
     git(folder, "add", ".")
     git(folder, "commit", "-qm", "feature")
@@ -85,6 +89,9 @@ class ListenerJobTests(unittest.TestCase):
 
 
 class Preparation(unittest.TestCase):
+    option = "-PrepareOnly"
+    materials = None
+
     def create_local(self):
         self.temporary = tempfile.TemporaryDirectory(prefix="準備 AT ")
         self.addCleanup(self.temporary.cleanup)
@@ -98,7 +105,7 @@ class Preparation(unittest.TestCase):
         self.previous = self.local / "既存 受入"
         self.normal.mkdir()
         self.previous.mkdir()
-        self.pr, self.tree, self.files = fixture(self.origin)
+        self.pr, self.tree, self.files = fixture(self.origin, self.materials)
         self.enterContext(patch.dict(os.environ, LOCALAPPDATA=str(self.local)))
         if os.name != "nt":
             self.enterContext(patch.object(reviews, "current_user", return_value=USER))
@@ -134,7 +141,7 @@ class Preparation(unittest.TestCase):
         before = set(self.root.glob("runs/*"))
         env, cwd = dict(os.environ), Path.cwd()
         with redirect_stdout(io.StringIO()) as output:
-            code = inquiry.main(["-PR", "92", "-PrepareOnly"])
+            code = inquiry.main(["-PR", "92", self.option])
         text = output.getvalue()
         self.assertEqual(env, dict(os.environ))
         self.assertEqual(cwd, Path.cwd())
@@ -241,7 +248,7 @@ class Preparation(unittest.TestCase):
 
     def test_arguments_and_unchanged_modes(self):
         with patch("subprocess.Popen") as launch, redirect_stdout(io.StringIO()):
-            for option in ("-ReviewAndRun", "-PlanOnly", "-RevokeReview", "-PrepareOnly"):
+            for option in ("-ReviewAndRun", "-PlanOnly", "-RevokeReview", "-PrepareOnly", "-PrepareDependencies"):
                 self.assertEqual(inquiry.main(["-PrepareOnly", "-PR", "92", option]), 2)
             for args in ([], ["-PlanOnly"], ["-ReviewAndRun"]):
                 self.assertEqual(inquiry.main(["-PR", "92", *args]), 0)

@@ -237,7 +237,7 @@ class Copy:
                      "--detach", target["head"], "--")
         self.paths = paths
 
-    def verify(self, target):
+    def verify(self, target, generated=()):
         self.run.check_folders()
         self.local["clean"] = False
         self.local["bytes"] = inspect_folder(self.work)
@@ -252,9 +252,16 @@ class Copy:
                 and self.local["HEAD"] == target["head"]
                 and self.local["HEAD_tree"] == self.local["index_tree"] == target["tree"],
                 "detached HEAD・tree・index 不一致")
+        # matching emits ignored directory names even for excluded pathspecs.
+        # traditional with -uall respects the exclusions. The filesystem walk
+        # below still checks every non-generated directory, including empty ones.
+        ignored = "--ignored=traditional" if generated else "--ignored=matching"
+        exclusions = [":(exclude,literal)" + name for name in generated]
+        for name in generated:
+            require(self.repo / name in self.run.objects, "未登録の生成物")
         require(not self.command("diff", "--no-ext-diff", "--no-textconv", "--raw", "HEAD", "--")
                 and not self.command("status", "--porcelain=v1", "-z",
-                                     "--ignored=matching", "--untracked-files=all"),
+                                     ignored, "--untracked-files=all", "--", *exclusions),
                 "追跡差分・未追跡・無視ファイルを検出")
         # Git status can omit empty directories, including empty ignored environments.
         actual = set()
@@ -262,6 +269,7 @@ class Copy:
         for parent, dirs, names in self.repo.walk(on_error=raise_error):
             if parent == self.repo:
                 dirs.remove(".git")
+            dirs[:] = [d for d in dirs if (parent / d).relative_to(self.repo).as_posix() not in generated]
             require(parent.relative_to(self.repo).as_posix().casefold() in directories,
                     "予定外のディレクトリを検出")
             for name in names:
