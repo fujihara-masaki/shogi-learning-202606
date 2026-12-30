@@ -10,8 +10,8 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 import github_read as github
+import locations
 import reviews
-import storage
 from plan import labels, make_plan, paths
 
 MODE = "照会のみ・自動試験なし"
@@ -24,13 +24,13 @@ STATUS = {"added": "追加", "removed": "削除", "renamed": "改名", "copied":
 
 def parse(args):
     args = list(args)
-    modes = [arg for arg in args if arg in ("-PlanOnly", "-Manual", "-ReviewAndRun", "-RevokeReview")]
+    modes = [arg for arg in args if arg in ("-PlanOnly", "-Manual", "-PrepareOnly", "-ReviewAndRun", "-RevokeReview")]
     if len(modes) > 1:
         raise ValueError("動作オプションの併用・重複はできません")
     if modes:
         option = modes[0]
         if option == "-Manual":
-            raise ValueError(f"{option} は AT1b では未実装")
+            raise ValueError(f"{option} は AT2a では未実装")
         if args[0] != option and args[-1] != option:
             raise ValueError("オプション位置不正")
         args.remove(option)
@@ -159,7 +159,7 @@ def inquire(pr, root, captured=None):
     result["approval"] = status
     if result["plan"]["unregistered"]:
         holds.append("個別要件の確認が必要")
-    holds.append("AT1b は実行未実装")
+    holds.append("対象アプリの実行未実装")
     return result
 
 
@@ -219,7 +219,7 @@ def report_lines(r):
     yield "予定表" + ("（暫定・全差分未確定）" if plan["provisional"] else "（照会時点）")
     yield f"根拠  {plan['basis']}  試験定義 {scope['definitions']}  対応表 {scope['mapping']}"
     yield f"準備  {plan['preparation']}  {scope['preparation']}"
-    yield "共通（全 PR 必須・AT2 未実装）  " + " / ".join(
+    yield "共通（全 PR 必須・試験未実装）  " + " / ".join(
         f"{key} {description}" for key, description in plan["common"].items())
     proposed = "準備・共通5工程" + ("・UI1 の共通試験結果の確認" if plan["additional"] else "")
     yield f"想定許可範囲  {proposed}（手動起動・W 実通信なし）"
@@ -354,7 +354,9 @@ def decide(result, root, history, revoke):
 
 
 def save(root, result, text):
-    runs = storage.area(root, "runs", create=True)
+    # The staging directory itself must stay outside registered protected folders.
+    locations.reserve_runs(root)
+    runs = root / "runs"
     directory = runs / result["id"]
     # Publish the pair together. Neither file alone is a complete inquiry result.
     with tempfile.TemporaryDirectory(dir=runs, prefix=".tmp-") as staging:
@@ -371,11 +373,14 @@ def main(args):
     try:
         pr, option = parse(args)
     except ValueError as exc:
-        print(f"{MODE}  {exc}。-PR 正の十進整数 [-PlanOnly | -ReviewAndRun | -RevokeReview] を指定してください。")
+        print(f"{MODE}  {exc}。-PR 正の十進整数 [-PlanOnly | -ReviewAndRun | -RevokeReview | -PrepareOnly] を指定してください。")
         return 2
 
     local = Path(os.environ.get("LOCALAPPDATA", ""))
     root = local / "ShogiAT"
+    if option == "-PrepareOnly":
+        from prepare import prepare
+        return prepare(root, pr)
     try:
         usable = local.is_absolute() and not root.is_symlink() and not root.is_junction()
     except OSError:
@@ -414,8 +419,12 @@ def main(args):
     print(text)
     try:
         directory = save(root, result, text)
-    except (OSError, ValueError):
-        print(f"照会結果の保存失敗  {root / 'runs' / query_id}  権限・空き容量を確認")
+    except (OSError, ValueError, RuntimeError, locations.EvidenceConflict) as exc:
+        if isinstance(exc, locations.EvidenceConflict):
+            print("照会結果の保存失敗  保存先が登録済みの保護対象と重複しています。"
+                  "ShogiAT の runs と folders.json の登録先を確認してください。")
+        else:
+            print(f"照会結果の保存失敗  {root / 'runs' / query_id}  権限・空き容量を確認")
         # These decisions are set only after publication and readback finish.
         if result["decision"] in ("発行", "撤回"):
             print(f"承認は{result['decision']}済み（レビューID {result['review_id']}）。"

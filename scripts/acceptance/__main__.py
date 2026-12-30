@@ -12,6 +12,13 @@ if sys.argv[1:] in (["-SetupPython"], ["-ShowPython"]):
 
     sys.exit(configure(sys.argv[1] == "-SetupPython"))
 
+if sys.argv[1:] == ["-SetupFolders"]:
+    import os
+    from pathlib import Path
+    from locations import setup
+
+    sys.exit(setup(Path(os.environ.get("LOCALAPPDATA", "")) / "ShogiAT"))
+
 from inquiry import main
 
 sys.exit(main(sys.argv[1:]))

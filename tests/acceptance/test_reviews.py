@@ -13,6 +13,7 @@ from unittest.mock import patch
 
 from test_inquiry import (BASE, FILES, FINAL, MERGE, OLD, TREES, USER, FixedResponses,
                           comparison, github, inquiry, pr92_responses, pull, review, reviews)
+import locations
 import plan
 import storage
 
@@ -506,6 +507,53 @@ class ReviewTests(FixedResponses):
         record, = self.records()
         self.assertIn(record["review_id"], last)
         return last, record["review_id"]
+
+    def check_protected_inquiry_destination(self, name):
+        normal, previous = self.local / "通常用", self.local / "既存受入用"
+        normal.mkdir()
+        previous.mkdir()
+        storage.area(self.root, create=True)
+        setting = locations.layout(self.root, normal, previous, create=True)
+        locations.write(self.root / locations.SETTING, json.dumps(setting))
+        protected = Path(setting[name])
+        (protected / "sub").mkdir()
+        (protected / "sub" / "marker").write_bytes(b"keep")
+        runs = self.root / "runs"
+        protected.rename(runs)
+        protected.mkdir()
+
+        # First issue a fixture review, reuse it without prompting, then revoke it.
+        self.enterContext(patch.object(reviews, "SCHEMA", "fixture-review-v1"))
+        for options, answer, decision in (
+                ((ISSUE,), "y", "発行"), ((), None, "照会"), (("-PlanOnly",), None, "照会"),
+                ((ISSUE,), None, "再利用"), ((REVOKE,), None, "保留"), ((REVOKE,), "r", "撤回")):
+            with self.subTest(options=options, decision=decision), \
+                    patch.object(inquiry, "interactive", return_value=bool(answer)), \
+                    patch("builtins.input", return_value=answer), \
+                    patch.object(inquiry.tempfile, "mkdtemp", wraps=inquiry.tempfile.mkdtemp) as stage:
+                before = self.records()
+                code, text = self.run_cli("-PR", "92", *options)
+                self.assertEqual(code, 7, text)
+                stage.assert_not_called()
+                self.assertEqual(set(runs.rglob("*")), {runs / "sub", runs / "sub" / "marker"})
+                self.assertEqual((runs / "sub" / "marker").read_bytes(), b"keep")
+                for message in ("操作 " + decision, "照会結果の保存失敗", "保護対象", "重複",
+                                "runs", "folders.json"):
+                    self.assertIn(message, text)
+                if answer:
+                    last, review_id = self.confirmed_failure(code, text)
+                    self.assertIn(f"承認は{decision}済み", last)
+                    result = self.query()
+                    self.assertEqual(result["review_id"], review_id)
+                    self.assertEqual(result["approval"], "有効" if decision == "発行" else "失効")
+                else:
+                    self.assertEqual(self.records(), before)
+
+    def test_inquiry_protects_normal_moved_to_runs(self):
+        self.check_protected_inquiry_destination("normal")
+
+    def test_inquiry_protects_previous_moved_to_runs(self):
+        self.check_protected_inquiry_destination("previous")
 
     def test_runs_unavailable_does_not_roll_back_either_operation(self):
         # A real filesystem error before either report file can be created.

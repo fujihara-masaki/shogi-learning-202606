@@ -200,7 +200,7 @@ class ProjectVenvTests(unittest.TestCase):
         summaries = []
         runs = self.setting.parent / "runs"
         for options, code in (([], 0), (["-PlanOnly"], 0),
-                              (["-ReviewAndRun"], 2), (["-RevokeReview"], 2)):
+                              (["-ReviewAndRun"], 2), (["-RevokeReview"], 2), (["-PrepareOnly"], 2)):
             before = set(runs.glob("*"))
             self.launch([*entry, "-PR", "92", *options], expected=code, input=b"")
             directory, = set(runs.glob("*")) - before

@@ -41,13 +41,17 @@ call :check
 if errorlevel 1 goto missing
 if "!first!"=="-ShowPython" (
     "!atPython!" -I -S -B "!atTool!" -ShowPython
+) else if "!first!"=="-SetupFolders" (
+    if defined second goto usage
+    if defined third goto usage
+    "!atPython!" -I -S -B "!atTool!" -SetupFolders
 ) else if defined third (
     "!atPython!" -I -S -B "!atTool!" "!first!" "!second!" "!third!"
 ) else (
     "!atPython!" -I -S -B "!atTool!" "!first!" "!second!"
 )
 set "rc=!errorlevel!"
-for %%C in (0 2 3 5 7) do if "!rc!"=="%%C" exit /b %%C
+for %%C in (0 2 3 5 6 7) do if "!rc!"=="%%C" exit /b %%C
 echo Python failed to start or stopped unexpectedly. 1>&2
 goto missing
 
@@ -184,5 +188,5 @@ echo Check SHOGI_AT_PYTHON or run .\scripts\acceptance.cmd -SetupPython for Pyth
 exit /b 3
 
 :usage
-echo Use -PR NUMBER with one optional mode, or -SetupPython or -ShowPython alone. 1>&2
+echo Use -PR NUMBER with one optional mode, or -SetupPython or -ShowPython or -SetupFolders alone. 1>&2
 exit /b 2
