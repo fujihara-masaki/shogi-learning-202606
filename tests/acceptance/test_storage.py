@@ -63,6 +63,13 @@ class WindowsAclTests(unittest.TestCase):
     def test_cpython_private_directory(self):
         check(PRIVATE)
 
+    def test_inherited_third_party_mutation_rights_are_still_rejected(self):
+        inherited = 0x10
+        check(PRIVATE + [(0, inherited | 8, FULL, OTHER)])
+        for mask in (0x2, 0x10000, 0x40000, 0x40000000):
+            with self.subTest(mask=mask), self.assertRaises(PermissionError):
+                check(PRIVATE + [(0, inherited, mask, OTHER)])
+
     def test_owner_rights_combine_with_explicit_user_permissions(self):
         check([(0, 0, 0x10001, ME), (0, 0, 0x2, OWNER_RIGHTS)])
         with self.assertRaises(PermissionError):

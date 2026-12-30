@@ -59,6 +59,8 @@ def report(data):
                 lines.append(f"  {child['command']}  終了{child.get('exit_code', '―')}  "
                              f"{child.get('seconds', '―')} 秒  停止確認 {child.get('stopped', '―')}  "
                              f"{child['log']}")
+            if "diagnostic" in child:
+                lines.append(child["diagnostic"])
         tools = data["dependencies"].get("actual", {}).get("tools", {})
         if tools:
             lines.append("実測版  " + "  ".join(f"{key} {v}" for key, v in tools.items()))

@@ -9,15 +9,22 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import test_prepare
 import prepare
 import resolution
+import storage
 
 
-def materials():
-    root = Path(__file__).resolve().parents[2]
+def materials(root=None):
+    root = root or Path(__file__).resolve().parents[2]
+    storage.validate(root)
     blobs = {}
     for name, expected in resolution.INPUTS.items():
         path = root / name
-        if resolution.digest(path) != expected:
-            raise ValueError("固定資材の SHA-256 が不一致")
+        try:
+            storage.validate(path.parent)
+            if resolution.digest(path) != expected:
+                raise ValueError(f"固定資材の SHA-256 が不一致 {name}")
+        except PermissionError as exc:
+            exc.add_note(f"確認用コピーの ACL を確認してください（{name} または親）")
+            raise
         blobs[name] = path.read_bytes()
     return blobs
 
@@ -56,6 +63,11 @@ class Drill(test_prepare.Preparation):
 
 
 if __name__ == "__main__":
+    if sys.argv[1:] == ["--check-materials"]:
+        print(f"確認用フォルダーと固定資材 {len(materials())} 件の権限・SHA-256 照合完了")
+        sys.exit(0)
+    if sys.argv[1:]:
+        sys.exit("不明なオプション")
     result = unittest.TextTestRunner().run(Drill())
     if not result.wasSuccessful() or result.skipped:
         print("依存練習未完了。練習先の ShogiAT/runs で結果・台帳・ログを保全してください。")

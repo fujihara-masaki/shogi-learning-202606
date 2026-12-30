@@ -197,60 +197,149 @@ try {
 
 ## Windows 11 受入手順
 
-一般権限の **Windows PowerShell 5.1** を、前回と同じ信頼済みプロジェクトのルートで開きます。既存の `backend\.venv`（Python 3.12.10）を使い、Git for Windows、Node 24 系と同梱 npm、本人用ローカル NTFS の TEMP に **空き4 GiB 以上**を用意します。GitHub、PyPI・files.pythonhosted.org、registry.npmjs.org、cdn.playwright.dev と公式の転送先への HTTPS 通信が必要です。大きなブラウザ取得を含みます。配布元の制限や証明書エラーは未完了として記録します。
+一般権限の **Windows PowerShell 5.1** を、前回と同じ信頼済みプロジェクトのルートで開きます。Microsoft Store 版を基盤とする既存の `backend\.venv`（Python 3.12.10）を使い、Git for Windows、Node 24 系と同梱 npm、本人用ローカル NTFS の TEMP に **空き4 GiB 以上**を用意します。GitHub、PyPI・files.pythonhosted.org、registry.npmjs.org、cdn.playwright.dev と公式の転送先への HTTPS 通信が必要です。大きなブラウザ取得を含みます。配布元の制限や証明書エラーは未完了として記録します。
 
 PR の変更を確認し、次を一度実行します。PR 番号と本文の最終 head を使います。既存設定の保存・変更、実 PR の承認、保護先登録、異常系の手動再現、管理者権限、実行ポリシー変更は不要です。練習は試験プロセス内だけで `LOCALAPPDATA` を一時領域に切り替え、使い捨て Git、固定応答、通常用に転用できない承認、ダミー DB を使います。
+
+確認用フォルダーは管理用 Python の `tempfile.mkdtemp()` で TEMP 内に新規作成します。PowerShell とのパス受渡しには文字化けを避けるため UTF-8 と Base64 を使います。Git 展開前に本人所有・継承遮断・アクセス規則を、展開後に `--check-materials` でフォルダーと固定資材3件の権限・SHA-256 を確認します。失敗時は権限を変更せず、そこで停止します。
 
 ```powershell
 & {
     $ErrorActionPreference = 'Stop'
+    if ($PSVersionTable.PSVersion.ToString(2) -ne '5.1') { throw 'Windows PowerShell 5.1 を使用してください' }
     $number = Read-Host 'AT2b の PR 番号'
     $expected = Read-Host 'PR 本文の最終 head（40桁）'
-    if ($number -notmatch '^[1-9][0-9]*$' -or $expected -notmatch '^[0-9a-f]{40}$') { throw '番号・SHA 不正' }
+    if ($number -notmatch '^[1-9][0-9]*$' -or $expected -cnotmatch '^[0-9a-f]{40}$') { throw '番号・SHA 不正' }
     $python = (Get-Item -LiteralPath '.\backend\.venv\Scripts\python.exe').FullName
     & $python -I -S -B -c "import sys; print(sys.version); sys.exit(sys.version_info[:3] != (3,12,10))"
     if ($LASTEXITCODE) { throw '前回の Python 3.12.10 を確認してください' }
+    $node = node.exe --version
+    if ($LASTEXITCODE -or $node -notmatch '^v24\.') { throw 'Node.js 24 系を確認してください' }
+    Get-Command npm.cmd -CommandType Application | Out-Null
+    $drive = [IO.DriveInfo]::new([IO.Path]::GetPathRoot($env:TEMP))
+    if ($drive.DriveFormat -ne 'NTFS' -or $drive.DriveType -ne 'Fixed' -or $drive.AvailableFreeSpace -lt 4294967296) {
+        throw 'ローカル NTFS の TEMP と空き 4 GiB 以上が必要です'
+    }
     $before = Get-ChildItem Env: | Sort-Object Name
     $here = (Get-Location).Path
     $repo = 'https://github.com/fujihara-masaki/shogi-learning-202606.git'
     $ref = "refs/pull/$number/head"
-    $tool = Join-Path $env:TEMP ("AT2b 確認 " + [guid]::NewGuid().ToString('N'))
-    New-Item -ItemType Directory -Path $tool | Out-Null
-    git -C $tool init -q --template=
+    $create = @'
+import base64, pathlib, sys, tempfile
+folder = pathlib.Path(tempfile.mkdtemp(prefix='AT2b-', dir=sys.argv[1])).resolve(strict=True)
+print(base64.b64encode(str(folder).encode('utf-8')).decode('ascii'))
+'@
+    $encoded = & $python -I -S -B -c $create $env:TEMP
+    if ($LASTEXITCODE -or !$encoded) { throw '専用フォルダーを作成できません' }
+    $tool = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($encoded))
+    "確認用フォルダー（ローカル限定）  $tool"
+    $acl = Get-Acl -LiteralPath $tool
+    $me = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+    $sid = [Security.Principal.SecurityIdentifier]
+    if (!$acl.AreAccessRulesProtected -or $acl.GetOwner($sid).Value -ne $me -or
+        ((Get-Item -LiteralPath $tool).Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+        throw '専用フォルダーの所有・継承保護・実体を確認できません'
+    }
+    foreach ($rule in $acl.GetAccessRules($true, $true, $sid)) {
+        if ($rule.IdentityReference.Value -notin @($me, 'S-1-5-18', 'S-1-5-32-544', 'S-1-3-4')) {
+            throw '専用フォルダーに想定外のアクセス規則があります'
+        }
+    }
+    git.exe -C $tool init -q '--template='
     if ($LASTEXITCODE) { throw '確認用 Git 作成失敗' }
-    git -C $tool fetch --depth=1 --no-tags --no-recurse-submodules $repo $ref
+    git.exe -C $tool fetch '--depth=1' '--no-tags' '--no-recurse-submodules' $repo $ref
     if ($LASTEXITCODE) { throw '取得失敗' }
-    $revision = git -C $tool rev-parse --verify FETCH_HEAD
-    if ($LASTEXITCODE -or $revision -ne $expected) { throw '最終 head 不一致' }
-    $remote = git ls-remote --exit-code $repo $ref
-    if ($LASTEXITCODE -or ($remote -split '\s+')[0] -ne $revision) { throw 'PR 更新を検出' }
+    $revision = git.exe -C $tool rev-parse --verify FETCH_HEAD
+    if ($LASTEXITCODE -or $revision -cne $expected) { throw '最終 head 不一致' }
+    $remote = git.exe ls-remote --exit-code $repo $ref
+    if ($LASTEXITCODE -or ($remote -split '\s+')[0] -cne $revision) { throw 'PR 更新を検出' }
     $revision
-    git -C $tool -c core.autocrlf=false checkout $revision -- scripts tests/acceptance backend/requirements.txt frontend/package.json frontend/package-lock.json
+    git.exe -C $tool -c 'core.autocrlf=false' checkout $revision '--' 'scripts' 'tests/acceptance' 'backend/requirements.txt' 'frontend/package.json' 'frontend/package-lock.json'
     if ($LASTEXITCODE) { throw '確認用ファイル展開失敗' }
     Push-Location -LiteralPath $tool
     try {
-        & $python -I -S -B -m unittest discover -s tests/acceptance -v
-        if ($LASTEXITCODE) { throw '専用テスト失敗' }
+        & $python -I -S -B .\tests\acceptance\dependencies_demo.py --check-materials
+        if ($LASTEXITCODE) { throw '固定資材の権限・内容を確認できません' }
+        $test = @'
+import sys, unittest
+suite = unittest.defaultTestLoader.discover('tests/acceptance')
+result = unittest.TextTestRunner(verbosity=2).run(suite)
+sys.exit(0 if result.wasSuccessful() and result.testsRun == 158 and not result.skipped else 1)
+'@
+        & $python -I -S -B -c $test
+        if ($LASTEXITCODE) { throw '専用テストの失敗・スキップ・件数不一致' }
         & $python -I -S -B .\tests\acceptance\prepare_demo.py
         if ($LASTEXITCODE) { throw '初期検査の練習未完了' }
         & $python -I -S -B .\tests\acceptance\dependencies_demo.py
         if ($LASTEXITCODE) { throw '依存の実取得未完了' }
     } finally {
         Pop-Location
+        if (Compare-Object $before (Get-ChildItem Env: | Sort-Object Name) -Property @('Name','Value')) { throw '環境に差分あり' }
+        if ((Get-Location).Path -ne $here) { throw '現在位置が変化' }
     }
-    if (Compare-Object $before (Get-ChildItem Env: | Sort-Object Name) -Property Name,Value) { throw '環境に差分あり' }
-    if ((Get-Location).Path -ne $here) { throw '現在位置が変化' }
-    '環境・現在位置不変'
-    $LASTEXITCODE
+    "必須確認完了  $revision  環境・現在位置不変  終了0"
 }
 ```
 
 **合格条件**
 
-- 最終 head 一致、専用テストは `OK`、失敗・スキップ0。両入口、NTFS、実 Python の通常終了・中断・時間切れ、起動確認中の撤回・本人変更・保護先変更、無関係な待受・再占有した新所有者の保護を含みます。実行ポリシーで制限された項目は未確認です。
+- 最終 head 一致、専用テストは158件すべて `OK`、失敗・スキップ0。両入口、NTFS、実 Python の通常終了・中断・時間切れ、起動確認中の撤回・本人変更・保護先変更、無関係な待受・再占有した新所有者の保護を含みます。実行ポリシーで制限された項目は未確認です。
 - 既存のオフライン練習は独立コピー2件、同じレビュー ID、追加承認0回、元の PowerShell 待受 `in_job=True`、別 PID の新所有者 `in_job=False`、保護対象不変です。
 - 実取得の練習は Python 3実体の「専用 Job 所属・停止確認済み」、実測版に Chromium と Headless Shell がともに `149.0.7827.55`、**依存準備完了・対象アプリの試験未実施・受入未判定**、記録確定、比較元なし、追加承認0回、保護対象・環境・現在位置不変、終了0。再準備・依存差と異常系は専用テストで自動確認します。
 - 失敗時は練習先の `ShogiAT\runs\<実行ID>` と `work` を保全します。`logs` はローカル限定です。実 Python の所属や終了を確認できない場合は `children[].interpreters` の PID・作成時刻・所属・停止と待受を確認し、停止不明なら再実行も整理も保留します。安全な起動経路を実証できなければ、Python 起動・停止対応を独立した修正に分け、実導入は保留します。戻す際は従来の照会と手動準備に戻ります。共有するのは SHA、版、件数、工程、終了コード、個人情報を除いた理由だけです。
+
+### 実 Python の起動に失敗した場合
+
+- `role=0` は起動元の実 Python、`1` は子、`2` は孫です。`phase=wait_ready` では通知を待っていた役割と、起動元の通知前終了・25秒の時間切れを区別します。`exit` は停止処理後の起動元の終了コードです。時間切れ後の強制終了コードを起動失敗の原因と混同しないでください。
+- `AT2B` 行の `start` は制御プログラムの開始、`joined` は実 Python 自身による Job 登録成功です。`error` には取得できた API 名・WinError・errno と、呼び出した次の役割の終了コード `child_exit` を表示します。プログラムに到達しない場合などはこれらの値が得られません。
+- `in_job` は管理側で照合した専用 Job 所属、`in_launcher_job` は起動時の Job 所属、`released` は待受解放です。`launcher_stopped` と `runtime_jobs_empty` だけでは停止確定になりません。実体のハンドルでの停止確認も必要です。`None` は未取得です。停止を証明できない場合、依存準備は終了6で止めます。
+- 専用テスト中の起動エラーは例外の末尾に表示する `stderr.log` を保全します。依存準備の標準エラーは各実行の `runs/<実行ID>/logs/` にあり、結果に対応ファイル名が出ます。子・孫の標準エラーも同じファイルに渡します。原文や個人パス、アカウント名、環境変数は共有しないでください。共有は役割、段階、終了コード、API 名と番号、所属・停止・解放の判定に絞ります。
+
+### 確認用コピーの ACL で停止した場合だけの読取診断
+
+`New-Item` で作ったフォルダーには親の継承可能な ACE が適用され得ます。旧手順の固定資材で起きた `storage.py` 97行目の拒否は、本人・OWNER RIGHTS・SYSTEM・Administrators 以外に変更権限を与える有効な許可 ACE に対応します。ログだけでは SID の種別、マスク、継承元は確定できません。[CPython 3.12.10 の mkdtemp](https://github.com/python/cpython/blob/v3.12.10/Lib/tempfile.py#L384) は `0o700` を指定し、[Windows 実装](https://github.com/python/cpython/blob/v3.12.10/Modules/posixmodule.c#L5363-L5372) は継承を遮断した DACL を作ります。SYSTEM・Administrators・OWNER RIGHTS の規則を子に継承させます。通常の LocalAppData の扱いは別件です。
+
+旧フォルダーが残っていれば、そのパスを指定して下記を実行できます。新しい確認先とも比較できます。`行97該当=True` の種別・マスクと `Inherited`、親の `ObjectInherit`・`ContainerInherit`、確認先の継承遮断を見ます。権限を変更する処理はありません。表示された分類だけを共有し、エラー原文は共有しないでください。
+
+```powershell
+& {
+    $ErrorActionPreference = 'Stop'
+    $tool = Read-Host '診断する確認用フォルダーのフルパス（引用符不要）'
+    $me = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+    $paths = [ordered]@{
+        'parent' = Split-Path -LiteralPath $tool
+        'tool' = $tool
+        'backend' = Join-Path $tool 'backend'
+        'requirements' = Join-Path $tool 'backend\requirements.txt'
+        'frontend' = Join-Path $tool 'frontend'
+        'manifest' = Join-Path $tool 'frontend\package.json'
+        'lock' = Join-Path $tool 'frontend\package-lock.json'
+    }
+    foreach ($key in $paths.Keys) {
+        if (!(Test-Path -LiteralPath $paths[$key])) { "$key 未作成"; continue }
+        $acl = Get-Acl -LiteralPath $paths[$key]
+        $raw = [Security.AccessControl.RawSecurityDescriptor]::new($acl.GetSecurityDescriptorBinaryForm(), 0)
+        "$key 本人所有=$($raw.Owner.Value -eq $me) 継承遮断=$($acl.AreAccessRulesProtected)"
+        foreach ($ace in $raw.DiscretionaryAcl) {
+            $who = switch ($ace.SecurityIdentifier.Value) {
+                $me { '本人' }
+                'S-1-5-18' { 'SYSTEM' }
+                'S-1-5-32-544' { 'Administrators' }
+                'S-1-3-4' { 'OWNER RIGHTS' }
+                'S-1-5-32-545' { 'Users' }
+                'S-1-5-11' { 'Authenticated Users' }
+                'S-1-1-0' { 'Everyone' }
+                'S-1-15-2-1' { 'All Application Packages' }
+                'S-1-15-2-2' { 'All Restricted Application Packages' }
+                default { 'その他' }
+            }
+            $hit = ($ace.AceType -eq 'AccessAllowed' -and !($ace.AceFlags -band 8) -and
+                $who -notin @('本人','SYSTEM','Administrators','OWNER RIGHTS') -and ($ace.AccessMask -band 0x500D0156))
+            '{0} {1} {2} 0x{3:X8}  行97該当={4}' -f $who,$ace.AceType,$ace.AceFlags,$ace.AccessMask,$hit
+        }
+    }
+}
+```
 
 ## 通常保存先の ACL 問題
 

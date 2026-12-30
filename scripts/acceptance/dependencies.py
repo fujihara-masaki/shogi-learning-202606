@@ -99,8 +99,6 @@ class Install:
         number = str(len(self.data["children"]))
         entry = {"stage": stage, "command": name, "limit": limit, "executable": exe.name,
                  "cwd": cwd.relative_to(self.run.root).as_posix(), "log": f"logs/{number}.log"}
-        if name == "probe":
-            del entry["log"]
         self.data["children"].append(entry)
         self.run.checkpoint()
         self.guard()
@@ -109,8 +107,9 @@ class Install:
         folder = self.tmp / number
         try:
             if name == "probe":
-                python_process.probe(exe, cwd, self.env, entry, self.run.checkpoint, folder,
-                                     before_release=self.guard)
+                with (self.logs / (number + ".log")).open("xb") as errors:
+                    python_process.probe(exe, cwd, self.env, entry, self.run.checkpoint, folder,
+                                         before_release=self.guard, errors=errors)
                 return
             path = self.logs / (number + ".out")
             with path.open("xb") as output, (self.logs / (number + ".log")).open("xb") as errors:

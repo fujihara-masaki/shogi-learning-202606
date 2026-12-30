@@ -508,8 +508,8 @@ class ReleaseChecks(unittest.TestCase):
 class ActualPython(unittest.TestCase):
     """Run the same controller, manager and fresh target venv used for installation."""
     def setUp(self):
-        tmp = tempfile.TemporaryDirectory(prefix="AT2b 子孫 ")
-        self.addCleanup(tmp.cleanup)
+        # Preserve stderr and ready evidence if the handshake fails.
+        tmp = self.tmp = tempfile.TemporaryDirectory(prefix="AT2b 子孫 ", delete=False)
         self.folder = Path(tmp.name).resolve()
         self.env = deps.environment(self.folder, Path(sys.executable), self.folder / "browsers")
         venv = self.folder / ".venv"
@@ -548,6 +548,9 @@ class ActualPython(unittest.TestCase):
                 self.assertNotEqual(entry["exit_code"], 0)
             self.assertTrue(entry["stopped"], entry)
             runtimes = entry["interpreters"]
+            stderr = (self.folder / mode / "stderr.log").read_bytes()
+            for role in range(3):
+                self.assertIn(f"AT2B role={role} ".encode("ascii"), stderr)
             self.assertEqual(len({i["pid"] for i in runtimes}), 3)
             if os.name == "nt":
                 for item in runtimes:
@@ -560,6 +563,7 @@ class ActualPython(unittest.TestCase):
             self.assertEqual(after["port"], runtimes[-1]["port"])
             self.assertEqual(before, listeners.evidence(*unrelated))
             self.assertEqual(after, listeners.evidence(*replacement))
+        self.tmp.cleanup()
 
     def test_python_normal(self):
         self.exercise("normal")
@@ -580,8 +584,16 @@ class ActualPython(unittest.TestCase):
             item["created_filetime"] += 1
             return item
 
-        with patch.object(python_process, "wait_ready", wrong), self.assertRaises(Failure):
+        with patch.object(python_process, "wait_ready", wrong), self.assertRaises(Failure) as failure:
             python_process.probe(self.python, self.folder, self.env, entry, lambda: None,
                                  self.folder / "wrong", before_release=lambda: None)
+        # A failure before readiness cannot prove that a forged time was rejected.
+        if entry.get("phase") != "verify":
+            raise failure.exception
+        item, = entry["interpreters"]
+        self.assertTrue(item["in_job"])
+        self.assertEqual(item["created_filetime"], item["observed_filetime"] + 1)
         self.assertFalse(entry["stopped"])
         self.assertFalse((self.folder / "wrong/0.go").exists())
+        self.assertTrue(entry["runtime_jobs_empty"] and entry["launcher_stopped"])
+        self.tmp.cleanup()

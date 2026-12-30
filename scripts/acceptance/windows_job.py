@@ -9,9 +9,13 @@ for name in ("CreateJobObjectW", "CreateToolhelp32Snapshot", "OpenThread", "Open
 kernel.ResumeThread.restype = DWORD
 
 
-def check(value):
+def check(value, api=None, *, status=None):
     if not value:
-        raise c.WinError(c.get_last_error())
+        error = c.WinError(c.get_last_error() if status is None else status)
+        if api:
+            error.api = api
+            error.add_note(api)
+        raise error
     return value
 
 
@@ -34,7 +38,7 @@ def creation_time(process):
 def created(handle):
     times = (c.c_uint64 * 4)()
     check(kernel.GetProcessTimes(handle, *(
-        c.byref(times, i * 8) for i in range(4))))
+        c.byref(times, i * 8) for i in range(4))), "GetProcessTimes")
     return times[0]  # FILETIME, 100 ns since 1601 UTC
 
 
@@ -42,17 +46,17 @@ def resume(process):
     # Popen closes the primary thread handle. The suspended process is still
     # pinned by its open handle. Check thread ownership again after opening.
     snapshot = HANDLE(kernel.CreateToolhelp32Snapshot(4, 0))  # TH32CS_SNAPTHREAD
-    check(snapshot.value != HANDLE(-1).value)
+    check(snapshot.value != HANDLE(-1).value, "CreateToolhelp32Snapshot")
     try:
         entry = ThreadEntry()
         entry.size = c.sizeof(entry)
         more = kernel.Thread32First(snapshot, c.byref(entry))
         while more:
             if entry.pid == process.pid:
-                thread = HANDLE(check(kernel.OpenThread(0x0802, False, entry.id)))
+                thread = HANDLE(check(kernel.OpenThread(0x0802, False, entry.id), "OpenThread"))
                 try:
                     check(kernel.GetProcessIdOfThread(thread) == process.pid)
-                    check(kernel.ResumeThread(thread) == 1)
+                    check(kernel.ResumeThread(thread) == 1, "ResumeThread")
                     return
                 finally:
                     kernel.CloseHandle(thread)
@@ -64,40 +68,43 @@ def resume(process):
 
 class Job:
     def __init__(self, name=None):
-        self.handle = HANDLE(check(kernel.CreateJobObjectW(None, name)))
+        self.handle = HANDLE(check(kernel.CreateJobObjectW(None, name), "CreateJobObjectW"))
         if name and c.get_last_error() == 183:
             self.close()
             raise OSError("job already exists")
         self.assigned = False
         try:
             limits = Limits(flags=0x2000)  # JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
-            check(kernel.SetInformationJobObject(self.handle, 9, c.byref(limits), c.sizeof(limits)))
+            check(kernel.SetInformationJobObject(self.handle, 9, c.byref(limits), c.sizeof(limits)),
+                  "SetInformationJobObject")
         except BaseException:
             self.close()
             raise
 
     def attach(self, process):
-        check(kernel.AssignProcessToJobObject(self.handle, HANDLE(int(process._handle))))
+        check(kernel.AssignProcessToJobObject(self.handle, HANDLE(int(process._handle))),
+              "AssignProcessToJobObject")
         self.assigned = True
 
     def active(self):
         # JOBOBJECT_BASIC_ACCOUNTING_INFORMATION.ActiveProcesses
         stats = (DWORD * 12)()
-        check(kernel.QueryInformationJobObject(self.handle, 1, stats, c.sizeof(stats), None))
+        check(kernel.QueryInformationJobObject(self.handle, 1, stats, c.sizeof(stats), None),
+              "QueryInformationJobObject")
         return stats[10]
 
     def terminate(self):
-        check(kernel.TerminateJobObject(self.handle, 1))
+        check(kernel.TerminateJobObject(self.handle, 1), "TerminateJobObject")
 
     def close(self):
-        check(kernel.CloseHandle(self.handle))
+        check(kernel.CloseHandle(self.handle), "CloseHandle")
 
 
 def join_runtime(name):
     """Called by the real interpreter, before site initialization or pip."""
-    job = HANDLE(check(kernel.OpenJobObjectW(1, False, name)))  # ASSIGN_PROCESS
+    job = HANDLE(check(kernel.OpenJobObjectW(1, False, name), "OpenJobObjectW"))  # ASSIGN_PROCESS
     try:
-        check(kernel.AssignProcessToJobObject(job, HANDLE(-1)))
+        check(kernel.AssignProcessToJobObject(job, HANDLE(-1)), "AssignProcessToJobObject")
         return created(HANDLE(-1))
     finally:
         kernel.CloseHandle(job)
@@ -105,18 +112,18 @@ def join_runtime(name):
 
 def member(handle, job):
     result = BOOL()
-    check(kernel.IsProcessInJob(handle, job, c.byref(result)))
+    check(kernel.IsProcessInJob(handle, job, c.byref(result)), "IsProcessInJob")
     return bool(result.value)
 
 
 def observe(pid):
     # Query and wait only. No permission to terminate a process looked up by PID.
-    return HANDLE(check(kernel.OpenProcess(0x101000, False, pid)))
+    return HANDLE(check(kernel.OpenProcess(0x101000, False, pid), "OpenProcess"))
 
 
 def exited(handle, milliseconds):
     result = kernel.WaitForSingleObject(handle, milliseconds)
-    check(result in (0, 258))
+    check(result in (0, 258), "WaitForSingleObject")
     return result == 0
 
 
@@ -125,9 +132,11 @@ def listener_pids(port):
     size = DWORD()
     # AF_INET, TCP_TABLE_OWNER_PID_LISTENER, MIB_TCPROW_OWNER_PID (6 DWORDs)
     for _ in range(3):
-        check(table(None, c.byref(size), False, socket.AF_INET, 3, 0) == 122)
+        status = table(None, c.byref(size), False, socket.AF_INET, 3, 0)
+        check(status == 122, "GetExtendedTcpTable", status=status)
         buf = c.create_string_buffer(size.value)
-        if table(buf, c.byref(size), False, socket.AF_INET, 3, 0) == 0:
+        status = table(buf, c.byref(size), False, socket.AF_INET, 3, 0)
+        if status == 0:
             count = DWORD.from_buffer(buf).value
             check(4 + 24 * count <= size.value)
             owners = []
@@ -136,4 +145,4 @@ def listener_pids(port):
                 if state == 2 and address == 0x0100007f and socket.ntohs(raw & 0xffff) == port:
                     owners.append(owner)
             return owners
-    raise OSError("unknown listener")
+    check(False, "GetExtendedTcpTable", status=status)

@@ -9,6 +9,15 @@ import sys
 import time
 
 
+def diagnostic(step, error=None):
+    # Keep tracebacks in the private stderr log. Only emit fixed fields for
+    # the controller, never exception messages, argv, paths or environment.
+    print(f"AT2B role={int(sys.argv[2])} pid={os.getpid()} step={step} "
+          f"api={getattr(error, 'api', '-')} winerror={getattr(error, 'winerror', None)} "
+          f"errno={getattr(error, 'errno', None)} child_exit={getattr(error, 'returncode', None)}",
+          file=sys.stderr, flush=True)
+
+
 def wait_for(path):
     deadline = time.monotonic() + 60
     while not path.exists():
@@ -20,7 +29,10 @@ def wait_for(path):
 def main():
     folder, role, operation, *args = sys.argv[1:]
     folder = Path(folder)
+    if operation == "probe":
+        diagnostic("start")
     if Path(sys.executable) != Path(os.environ["AT_INTERPRETER"]):
+        diagnostic("interpreter_mismatch")
         raise RuntimeError("unexpected interpreter")
     identity = {"pid": os.getpid(), "role": int(role)}
     if os.name == "nt":
@@ -28,6 +40,8 @@ def main():
         from windows_job import join_runtime
         sys.path.pop(0)
         identity["created_filetime"] = join_runtime(os.environ["AT_JOB"] + role)
+        if operation == "probe":
+            diagnostic("joined")
     else:
         identity["created_ticks"] = int(Path("/proc/self/stat").read_text().rsplit(")", 1)[1].split()[19])
     if operation == "probe" and role == "2":
@@ -51,8 +65,11 @@ def main():
             wait_for(folder / "release")
             listener.close()
         else:
+            # Explicitly pass only these streams through each venv launcher.
+            # In particular the grandchild must have a usable stderr on Windows.
             subprocess.run([sys.executable, "-I", "-S", "-B", __file__, str(folder),
-                            str(int(role) + 1), "probe"], check=True, timeout=90)
+                            str(int(role) + 1), "probe"], stdin=subprocess.DEVNULL,
+                           stdout=subprocess.DEVNULL, stderr=sys.stderr, check=True, timeout=90)
         return
 
     import site
@@ -80,4 +97,8 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except Exception as exc:
+        diagnostic("error", exc)
+        raise
