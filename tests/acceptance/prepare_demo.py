@@ -28,6 +28,9 @@ class Drill(Preparation):
             print(report(data))
         print(f"待受再占有を検出  ポート {proof['listening']['port']}  "
               f"PID {proof['listening']['pid']} → {proof['reoccupied']['pid']}")
+        if os.name == "nt":
+            print(f"専用 Job  元の待受 in_job={proof['listening']['in_job']}  "
+                  f"新所有者 in_job={proof['reoccupied']['in_job']}")
         print(f"証拠  {self.root / 'runs' / second['id'] / 'listeners.json'}")
 
 

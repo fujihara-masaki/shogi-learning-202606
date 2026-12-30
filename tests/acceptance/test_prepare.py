@@ -66,6 +66,24 @@ def fixture(folder):
     return pr, tree, files
 
 
+class ListenerJobTests(unittest.TestCase):
+    def test_original_requires_direct_owner_and_job_membership(self):
+        child = dict(pid=101, created_filetime=123)
+        owner = dict(child, in_job=True)
+        listeners.verify_job(owner, original=child)
+        for change in (dict(pid=102, in_job=False), dict(pid=102), dict(created_filetime=456),
+                       dict(in_job=False), dict(in_job=None)):
+            with self.subTest(change=change), self.assertRaises(AssertionError):
+                listeners.verify_job(dict(owner, **change), original=child)
+
+    def test_replacement_requires_confirmed_non_membership(self):
+        owner = dict(launcher=201, pid=202, in_job=False)
+        listeners.verify_job(owner)
+        for member in (True, None):
+            with self.subTest(member=member), self.assertRaises(AssertionError):
+                listeners.verify_job(dict(owner, in_job=member))
+
+
 class Preparation(unittest.TestCase):
     def create_local(self):
         self.temporary = tempfile.TemporaryDirectory(prefix="準備 AT ")
@@ -475,13 +493,12 @@ class Preparation(unittest.TestCase):
 
     def test_real_timeout_on_private_child(self):
         entry = {}
-        env = children.environment(self.local, Path(sys.executable))
-        argv = [sys.executable, "-I", "-S", "-B", "-c", "import time; time.sleep(15)"]
-        with self.assertRaises(subprocess.TimeoutExpired):
-            with children.managed(argv, self.local, env, entry, lambda: None) as child:
-                child.communicate(timeout=0.1)
+        with listeners.original_listener(self.local, entry) as child:
+            # Leave stdin open so the live listener needs the managed stop.
+            with self.assertRaises(subprocess.TimeoutExpired):
+                child.wait(timeout=0.1)
         self.assertTrue(entry["stopped"])
-        self.assertIsNotNone(child.returncode)
+        self.assertNotIn(child.returncode, (None, 0))
 
     def test_revoke_during_final_save(self):
         write = locations.write

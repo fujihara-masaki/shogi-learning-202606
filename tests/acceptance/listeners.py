@@ -107,6 +107,62 @@ def command(path, port=0):
     return [sys.executable, "-I", "-S", "-B", str(Path(__file__).resolve()), str(path), str(port)]
 
 
+def windows_listener():
+    # A Store-backed venv may launch the actual interpreter outside the job.
+    # Bind in the very process that children.managed attaches before resuming.
+    import ctypes as c
+    import windows_job as win
+
+    system = c.create_unicode_buffer(32768)
+    win.check(0 < win.kernel.GetSystemDirectoryW(system, len(system)) < len(system))
+    exe = Path(system.value) / "WindowsPowerShell" / "v1.0" / "powershell.exe"
+    # TEMP is the private fixture directory. No path is parsed as PowerShell.
+    return [str(exe), "-NoLogo", "-NoProfile", "-NonInteractive", "-Command", """
+$ErrorActionPreference = 'Stop'
+$socket = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, 0)
+$socket.ExclusiveAddressUse = $true
+try {
+    $socket.Start()
+    $path = [IO.Path]::Combine($env:TEMP, 'first')
+    $data = '[{0},{1}]' -f $PID, $socket.LocalEndpoint.Port
+    [IO.File]::WriteAllText($path + '.tmp', $data, [Text.Encoding]::ASCII)
+    [IO.File]::Move($path + '.tmp', $path)
+    [void][Console]::OpenStandardInput().ReadByte()
+} finally {
+    $socket.Stop()
+}
+"""]
+
+
+def verify_job(owner, *, original=None):
+    # Only the original must be the direct child. The independent replacement
+    # may have a venv launcher, so check the actual TCP owner's membership.
+    detail = f"listener_pid={owner['pid']} in_job={owner['in_job']}"
+    if original is not None:
+        if (owner["pid"] != original["pid"] or
+                owner["created_filetime"] != original["created_filetime"]):
+            raise AssertionError(f"元の待受所有者が登録した子と不一致  launcher_pid={original['pid']} {detail}")
+        if owner["in_job"] is not True:
+            raise AssertionError(f"元の待受所有者の専用 Job 所属を確認できません  {detail}")
+    elif owner["in_job"] is not False:
+        raise AssertionError(f"新所有者が専用 Job の外にいることを確認できません  {detail}")
+
+
+@contextmanager
+def original_listener(folder, entry):
+    path = folder / "first"
+    argv = windows_listener() if os.name == "nt" else command(path)
+    env = children.environment(folder, Path(argv[0]))
+    with children.managed(argv, folder, env, entry, lambda: None) as child:
+        first = evidence(child, path, entry.get("job_handle"))
+        if os.name == "nt":
+            verify_job(first, original=entry)
+        elif first["group"] != child.pid:
+            raise AssertionError("元の子のプロセス群が判定不能")
+        entry["listening"] = dict(first, at=now())
+        yield child
+
+
 @contextmanager
 def independent(folder, name, port=0):
     path = folder / name
@@ -122,28 +178,23 @@ def independent(folder, name, port=0):
 
 
 def takeover(folder, run_id):
-    path = folder / "first"
     entry = {"run_id": run_id}
-    env = children.environment(folder, Path(sys.executable))
 
     with ExitStack() as outside:
-        with children.managed(command(path), folder, env, entry, lambda: None) as child:
-            job = entry.get("job_handle")
-            first = evidence(child, path, job)
-            entry["listening"] = dict(first, at=now())
+        with original_listener(folder, entry) as child:
+            first = entry["listening"]
             new, ready = outside.enter_context(independent(folder, "replacement", first["port"]))
             child.stdin.close()
             if child.wait(timeout=10) != 0:
                 raise AssertionError("元の子の終了が判定不能")
             entry["original_exit"] = now()
-            second = evidence(new, ready, job)
+            second = evidence(new, ready, entry.get("job_handle"))
             entry["reoccupied"] = dict(second, at=now())
             if first["pid"] == second["pid"] or first["port"] != second["port"]:
                 raise AssertionError("再占有が判定不能")
             if os.name == "nt":
-                if not first["in_job"] or second["in_job"]:
-                    raise AssertionError("Job 所属が判定不能")
-            elif first["group"] != child.pid or second["group"] == child.pid:
+                verify_job(second)
+            elif second["group"] == child.pid:
                 raise AssertionError("プロセス群が判定不能")
         # The original job is closed. Its cleanup must leave the new owner intact.
         after = evidence(new, ready)
