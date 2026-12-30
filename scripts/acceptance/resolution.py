@@ -159,23 +159,82 @@ def browser_files(root, revision):
         path = directory / f"{name}-{suffix}" / (name + (".exe" if os.name == "nt" else ""))
         for file in (directory / "INSTALLATION_COMPLETE", path):
             storage.validate(file, directory=False)
-        require(path.stat().st_size > 0, "Chromium 実体なし", 2)
+        magic = b"MZ" if os.name == "nt" else b"\x7fELF"
+        with path.open("rb") as binary:
+            require(binary.read(len(magic)) == magic and os.access(path, os.X_OK),
+                    f"{name} の実行形式が不正", 2)
         yield path
 
 
+RUN_ID = re.compile("[0-9]{8}T[0-9]{6}Z-[0-9a-f]{16}")
+RECOVER = ("台帳・結果を保全し、停止確認後に同じ ID の確定済みの控えと照合して復旧。"
+           "停止不明・控えなしなら再実行せず管理側に相談")
+
+
+def history_key(data, directory, run):
+    """Only a known, stopped preparation can be ruled out by mode or PR."""
+    if (data["id"] != directory.name or data["repo_id"] != run.data["repo_id"]
+            or data["repository"] != run.data["repository"]
+            or type(data["pr"]) is not int or data["pr"] <= 0
+            or data["mode"] not in ("準備のみ", MODE)
+            or ("dependencies" in data) != (data["mode"] == MODE)
+            or not isinstance(data["children"], list)
+            or any(not isinstance(child, dict) for child in data["children"])):
+        raise ValueError
+    if "expected" in data:
+        target = data["expected"]
+        if target["pr"] != data["pr"] or target["repo_id"] != data["repo_id"]:
+            raise ValueError
+    launched = [child for child in data["children"] if "pid" in child]
+    if (data.get("exit_code") == 6 or data["stop"] != ("終了確認済み" if launched else "起動なし")
+            or any(child.get("stopped") is not True for child in launched)):
+        raise Failure(f"実行ID {directory.name} の停止記録が未確認。{RECOVER}", 2)
+    return data["mode"], data["pr"]
+
+
+def comparable(directory, run):
+    storage.validate(directory)
+    data = read(directory / "ledger.json")
+    key = history_key(data, directory, run)
+    result = directory / "result.json"
+    if key != (MODE, run.data["pr"]):
+        # A failed publish may have left no result, or an earlier
+        # attempt. Never accept conflicting identities or stop states.
+        try:
+            other = read(result)
+        except FileNotFoundError:
+            return None
+        if history_key(other, directory, run) != key:
+            raise ValueError
+        return None
+    if data != read(result) or type(data["exit_code"]) is not int:
+        raise ValueError
+    if data["recording"] == "確定" and data["exit_code"] in (2, 3, 5):
+        return None
+    if data["expected"] != run.data["expected"]:
+        # A different version of this PR needs independent agreement
+        # with the approved snapshot before it can be excluded.
+        first = data["observations"][0]
+        observed = {k: first["snapshot"][k] for k in reviews.TARGET if k != "tree"}
+        if first["approval"] == "有効" and data["expected"] == dict(observed, tree=first["tree"]):
+            return None
+        raise ValueError
+    if data["recording"] != "確定" or data["exit_code"] != 0:
+        raise ValueError
+    return data
+
+
 def previous(run):
-    """Only completed, consistent evidence is comparable. Never skip unreadable history."""
+    """Never turn ambiguous or damaged comparison evidence into a first run."""
     candidates = []
+    source = "runs"
     try:
         for directory in run.directory.parent.iterdir():
-            if directory == run.directory or not re.fullmatch("[0-9]{8}T[0-9]{6}Z-[0-9a-f]{16}", directory.name):
+            if directory == run.directory or not RUN_ID.fullmatch(directory.name):
                 continue  # inquiry IDs use a 32-digit UUID
-            storage.validate(directory)
-            data = read(directory / "ledger.json")
-            if (data["id"] != directory.name or data != read(directory / "result.json")
-                    or data["recording"] != "確定"):
-                raise ValueError
-            if data["mode"] != MODE or data["exit_code"] or data["expected"] != run.data["expected"]:
+            source = f"実行ID {directory.name}"
+            data = comparable(directory, run)
+            if data is None:
                 continue
             storage.validate(directory / "result.md", directory=False)
             if (data["decision"] != FINISHED or data["stop"] != "終了確認済み"
@@ -186,29 +245,49 @@ def previous(run):
             if (data["scope"] != run.data["scope"] or info["policy"] != POLICY
                     or info["inputs"] != INPUTS or info["planned"] != info["actual"]):
                 raise ValueError
+            tools = {"Python", "pip", "Node", "npm", "Playwright", "Chromium", "revision"}
+            # A pre-fix success had no independent Headless Shell observation.
+            if "planned_status" in info["comparison"]:
+                tools.add("Headless Shell")
+                if info["actual"]["tools"]["Headless Shell"] != info["actual"]["tools"]["Chromium"]:
+                    raise ValueError
             if (set(info["actual"]) != {"npm", "tools", "python"}
                     or not MINIMUM.keys() <= info["actual"]["python"].keys()
                     or info["wheels"].keys() != info["actual"]["python"].keys()
-                    or set(info["actual"]["tools"]) != {"Python", "pip", "Node", "npm", "Playwright",
-                                                         "Chromium", "revision"}):
+                    or set(info["actual"]["tools"]) != tools):
                 raise ValueError
             candidates.append((data["started_ns"], directory.name, info))
         return max(candidates) if candidates else None
-    except (OSError, ValueError, KeyError, TypeError, AttributeError):
-        raise Failure("前回の記録・承認条件を照合できません。台帳と結果を保全して確認", 2) from None
+    except (OSError, ValueError, KeyError, IndexError, TypeError, AttributeError):
+        raise Failure(f"{source} の記録・承認条件を照合できません。{RECOVER}", 2) from None
 
 
 def compare(info, prior):
-    result = {"previous_id": None, "status": "初回・比較元なし", "changes": []}
+    changes = []
+    result = {"previous_id": None, "planned_status": "初回・比較元なし", "planned_changes": changes,
+              "status": "実体比較未確定", "changes": []}
     if prior:
         _, result["previous_id"], old = prior
         for group, values in info["planned"].items():
             before = old["actual"][group]
             for key in sorted(before.keys() | values.keys()):
                 if before.get(key) != values.get(key):
-                    result["changes"].append(f"{key} {before.get(key, 'なし')} → {values.get(key, 'なし')}")
+                    missing = "前回未確認" if key == "Headless Shell" else "なし"
+                    changes.append(f"{key} {before.get(key, missing)} → {values.get(key, 'なし')}")
                 elif group == "python":
                     require(old["wheels"][key] == info["wheels"][key],
-                            "同じ Python 依存版の配布物が変化。取得元・ハッシュを確認", 2)
-        result["status"] = "同一ソース・環境差あり" if result["changes"] else "同一環境"
+                            f"実行ID {prior[1]} と同じ Python 依存版の配布物が変化。取得元・ハッシュを確認", 2)
+        result["planned_status"] = "導入予定に差あり" if changes else "導入予定一致"
     return result
+
+
+def finalize_comparison(info, success):
+    # The success path has rechecked the installation against this exact plan
+    # and the same prior record. Undo the verdict on a failed publish.
+    diff = info.get("comparison")
+    if diff:
+        diff.update(status="実体比較未確定", changes=[])
+        if success and info["actual"] == info["planned"]:
+            diff.update(status="初回・比較元なし", changes=diff["planned_changes"])
+            if diff["previous_id"]:
+                diff["status"] = "同一ソース・環境差あり" if diff["changes"] else "同一環境"

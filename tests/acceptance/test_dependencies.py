@@ -1,11 +1,12 @@
 """Real AT2a pipeline with fixed responses. No package registry or browser download here."""
+import io
 import json
 import os
 import subprocess
 import sys
 import tempfile
 import unittest
-from contextlib import ExitStack
+from contextlib import ExitStack, contextmanager, redirect_stdout
 from pathlib import Path
 from unittest.mock import patch
 
@@ -14,6 +15,7 @@ import test_prepare
 import dependencies as deps
 import listeners
 import locations
+import prepare
 import python_process
 import resolution as res
 import reviews
@@ -27,6 +29,22 @@ def write(path, obj):
     path.write_text(json.dumps(obj), encoding="utf-8")
 
 
+@contextmanager
+def fail_result_write(*, persist=False):
+    original = locations.write
+    failed = False
+
+    def fail(path, content):
+        nonlocal failed
+        if path.name == "result.json" and (persist or not failed):
+            failed = True
+            raise OSError
+        original(path, content)
+
+    with patch.object(locations, "write", fail):
+        yield
+
+
 def pip_report(versions, installed=False):
     return {"version": "1", "install": [
         {"metadata": {"name": name, "version": version}, "requested": installed or name in res.MINIMUM,
@@ -37,6 +55,8 @@ def pip_report(versions, installed=False):
 
 
 class Offline(unittest.TestCase):
+    shell_version = b"Chromium 149.0.7827.55"
+
     def setUp(self):
         self.case = test_prepare.Preparation()
         self.case.option = "-PrepareDependencies"
@@ -99,9 +119,16 @@ class Offline(unittest.TestCase):
                 win = os.name == "nt"
                 dest = root / (name + ("-win64" if win else "-linux64"))
                 dest.mkdir(parents=True)
-                (dest / (name + (".exe" if win else ""))).write_bytes(b"fixture")
+                binary = dest / (name + (".exe" if win else ""))
+                binary.write_bytes(b"MZfixture" if win else b"\x7fELFfixture")
+                binary.chmod(0o700)
                 (root / "INSTALLATION_COMPLETE").touch()
-        if command == "browser version":
+        if command in ("Chromium version", "Headless Shell version"):
+            self.assertEqual(args, ("--version",))
+            if command == "Headless Shell version":
+                self.assertEqual(kwargs["browser"].stem, "chrome-headless-shell")
+                return self.shell_version
+            self.assertEqual(kwargs["browser"].stem, "chrome")
             return b"Chromium 149.0.7827.55"
 
     def test_same_review_new_copy_and_transitive_update(self):
@@ -127,8 +154,138 @@ class Offline(unittest.TestCase):
         path = self.case.root / "runs" / first["id"] / "ledger.json"
         path.write_bytes(b"{")
         self.calls.clear()
-        self.assertIn("記録", self.run_prepare(2)["reason"])
+        reason = self.run_prepare(2)["reason"]
+        self.assertIn("記録", reason)
+        self.assertIn(first["id"], reason)
+        self.assertIn("控え", reason)
         self.assertFalse(self.calls)
+
+    def test_failed_copy_only_save_does_not_mask_previous_dependencies(self):
+        first = self.run_prepare(0)
+        with patch.object(self.case, "option", "-PrepareOnly"), fail_result_write():
+            prior = self.run_prepare(7)
+        ledger = self.case.root / "runs" / prior["id"] / "ledger.json"
+        before = ledger.read_bytes()
+        for _ in range(2):
+            current = self.run_prepare(0)
+            self.assertEqual(current["dependencies"]["comparison"]["previous_id"], first["id"])
+            first = current
+        self.assertEqual(ledger.read_bytes(), before)
+
+    def test_missing_copy_only_result_uses_stopped_ledger(self):
+        with patch.object(self.case, "option", "-PrepareOnly"), fail_result_write(persist=True):
+            self.run_prepare(7, save=False)
+        path, = self.case.root.glob("runs/*/ledger.json")
+        self.assertFalse((path.parent / "result.json").exists())
+        self.assertEqual(res.read(path)["recording"], "未確定・保存失敗")
+        self.run_prepare(0)
+
+    def test_failed_other_pr_save_does_not_block(self):
+        def get(path):
+            if path == "/pulls/93":
+                return dict(self.case.pr, number=93), ""
+            return self.case.get(path.replace("/pulls/93/", "/pulls/92/"))
+
+        with patch.object(prepare.github, "get", get), fail_result_write(), redirect_stdout(io.StringIO()):
+            self.assertEqual(prepare.prepare(self.case.root, 93, dependencies=True), 7)
+        prior, = self.case.root.glob("runs/*/ledger.json")
+        self.assertEqual(res.read(prior)["pr"], 93)
+        self.run_prepare(0)
+
+    def test_unconfirmed_stop_in_copy_only_history_still_blocks(self):
+        with patch.object(self.case, "option", "-PrepareOnly"), fail_result_write():
+            prior = self.run_prepare(7)
+        prior["children"][0]["stopped"] = False
+        write(self.case.root / "runs" / prior["id"] / "ledger.json", prior)
+        reason = self.run_prepare(2)["reason"]
+        self.assertIn(prior["id"], reason)
+        self.assertIn("停止", reason)
+        self.assertFalse(self.calls)
+
+    def test_another_version_requires_matching_snapshot(self):
+        with fail_result_write():
+            prior = self.run_prepare(7)
+        path = self.case.root / "runs" / prior["id"]
+        prior["expected"]["base"] = "a" * 40
+        for filename in ("ledger.json", "result.json"):
+            write(path / filename, prior)
+        self.assertIn(prior["id"], self.run_prepare(2)["reason"])
+        prior["observations"][0]["snapshot"]["base"] = prior["expected"]["base"]
+        for filename in ("ledger.json", "result.json"):
+            write(path / filename, prior)
+        self.run_prepare(0)
+
+    def test_unconfirmed_same_target_blocks_and_clears_comparison(self):
+        self.run_prepare(0)
+        with fail_result_write():
+            prior = self.run_prepare(7)
+        self.assertNotIn("同一環境", prepare.report(prior))
+        self.calls.clear()
+        self.assertIn(prior["id"], self.run_prepare(2)["reason"])
+        self.assertFalse(self.calls)
+
+    def test_failed_download_after_success_never_confirms_plan(self):
+        first = self.run_prepare(0)
+
+        def fail(install, command, args):
+            if command == "Chromium":
+                raise Failure("取得失敗")
+
+        self.hook = fail
+        data = self.run_prepare(3)
+        diff = data["dependencies"]["comparison"]
+        self.assertEqual(diff["previous_id"], first["id"])
+        self.assertEqual(diff["planned_status"], "導入予定一致")
+        self.assertEqual(diff["status"], "実体比較未確定")
+        report = (self.case.root / "runs" / data["id"] / "result.md").read_text(encoding="utf-8")
+        for text in (report, prepare.report(data)):
+            self.assertNotIn("同一環境", text)
+            self.assertIn("実体比較未確定", text)
+
+    def test_incomplete_headless_shell_despite_install_marker(self):
+        def truncate(install, command, *args, **kwargs):
+            result = self.respond(install, command, *args, **kwargs)
+            if command == "Chromium":
+                _, shell = res.browser_files(install.browsers, "1228")
+                shell.write_bytes(b"x")
+            return result
+
+        deps.Install.command.side_effect = truncate
+        self.assertIn("headless-shell", self.run_prepare(2)["reason"])
+
+    def test_unrecognized_shell_version_response(self):
+        self.shell_version = b"unknown 149.0.7827.55"
+        data = self.run_prepare(2)
+        self.assertIn("Headless Shell", data["reason"])
+        self.assertEqual(data["stage"], "Chromium 導入")
+
+    def test_legacy_success_cannot_prove_same_shell(self):
+        first = self.run_prepare(0)
+        info = first["dependencies"]
+        for key in ("actual", "planned"):
+            del info[key]["tools"]["Headless Shell"]
+        for key in ("planned_status", "planned_changes"):
+            del info["comparison"][key]
+        for filename in ("ledger.json", "result.json"):
+            write(self.case.root / "runs" / first["id"] / filename, first)
+        diff = self.run_prepare(0)["dependencies"]["comparison"]
+        self.assertEqual(diff["previous_id"], first["id"])
+        self.assertEqual(diff["changes"], ["Headless Shell 前回未確認 → 149.0.7827.55"])
+        self.assertNotEqual(diff["status"], "同一環境")
+
+    def test_headless_shell_is_versioned_separately_and_rechecked(self):
+        first = self.run_prepare(0)
+        self.assertEqual(first["dependencies"]["actual"]["tools"]["Headless Shell"], "149.0.7827.55")
+
+        def change(install, command, args):
+            if command == "versions" and install.browsers.exists():
+                self.shell_version = b"Chromium 149.0.7827.54"
+
+        self.hook = change
+        data = self.run_prepare(2)
+        self.assertEqual(data["stage"], "最終照合")
+        self.assertIn("Headless Shell", data["reason"])
+        self.assertNotIn("同一環境", prepare.report(data))
 
     def test_no_space_before_dependencies(self):
         with patch.object(deps, "free", side_effect=Failure("空き容量不足")):
@@ -170,7 +327,9 @@ class Offline(unittest.TestCase):
         self.assertEqual(data["stop"], "停止未完了")
         self.assertNotIn("seed", self.calls)
         self.assertTrue((self.case.root / ".preparing").exists())
-        self.assertEqual(self.run_prepare(6)["stop"], "停止未完了")
+        retry = self.run_prepare(6)
+        self.assertEqual(retry["stop"], "停止未完了")
+        self.assertIn(data["id"], retry["reason"])
 
     def test_update_after_resolution(self):
         def change(install, command, args):
@@ -227,17 +386,7 @@ class Offline(unittest.TestCase):
             if command == "Chromium":
                 raise Failure("取得失敗")
         self.hook = fail
-        original = locations.write
-        failed = False
-
-        def once(path, content):
-            nonlocal failed
-            if path.name == "result.json" and not failed:
-                failed = True
-                raise OSError
-            original(path, content)
-
-        with patch.object(locations, "write", once):
+        with fail_result_write():
             self.assertEqual(self.run_prepare(7)["reason"], "取得失敗")
 
 
@@ -299,6 +448,63 @@ class Policy(unittest.TestCase):
         self.assertEqual(env["PLAYWRIGHT_BROWSERS_PATH"], str(tmp / "browsers"))
 
 
+class ReleaseChecks(unittest.TestCase):
+    """Real interpreters, with local approval changes after the ready checkpoint."""
+
+    def setUp(self):
+        self.case = test_prepare.Preparation()
+        self.case.option = "-PrepareDependencies"
+        self.case.materials = dependencies_demo.materials()
+        self.addCleanup(self.case.doCleanups)
+        self.case.setUp()
+        self.enterContext(patch.object(deps, "node_tools", return_value=(Path(sys.executable),) * 2))
+        self.enterContext(patch.object(deps.Install, "tools", return_value=("24.15.0", "11.4.2", "win32", "x64")))
+
+    def denied(self, operation, role, change, code):
+        original = prepare.Run.checkpoint
+
+        def checkpoint(run):
+            original(run)
+            if run.data["children"]:
+                entry = run.data["children"][-1]
+                if (entry["command"] == operation and "exit_code" not in entry
+                        and len(entry.get("interpreters", [])) == role + 1):
+                    change()
+
+        with patch.object(prepare.Run, "checkpoint", checkpoint):
+            data = self.case.run_prepare(code)
+        entry = data["children"][-1]
+        self.assertEqual(entry["command"], operation)
+        self.assertEqual(len(entry["interpreters"]), role + 1)
+        self.assertTrue(entry["stopped"])
+        self.assertEqual(data["stop"], "終了確認済み")
+        if os.name == "nt":
+            self.assertTrue(all(i["in_job"] and i["stopped"] for i in entry["interpreters"]))
+        work = self.case.root / data["work"]
+        folder = work / "dependencies" / str(len(data["children"]) - 1)
+        self.assertFalse((folder / f"{role}.go").exists())
+        self.assertFalse(list((work / "repo" / deps.VENV).rglob("pip-*.dist-info")))
+
+    def test_revoked_as_seed_becomes_ready(self):
+        def revoke():
+            write(self.case.review, dict(self.case.record, revoked_at=reviews.utc_now()))
+
+        self.denied("seed", 0, revoke, 2)
+
+    def test_user_changed_as_probe_child_becomes_ready(self):
+        def switch():
+            self.enterContext(patch.object(reviews, "current_user", return_value="different-user"))
+
+        self.denied("probe", 1, switch, 2)
+
+    def test_protected_path_changed_as_probe_grandchild_becomes_ready(self):
+        def replace():
+            self.case.previous.rename(self.case.local / "old")
+            self.case.previous.mkdir()
+
+        self.denied("probe", 2, replace, 3)
+
+
 class ActualPython(unittest.TestCase):
     """Run the same controller, manager and fresh target venv used for installation."""
     def setUp(self):
@@ -313,7 +519,7 @@ class ActualPython(unittest.TestCase):
         self.python = venv / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
         entry = {}
         with python_process.managed(sys.executable, "venv", [venv], self.folder, self.env, entry,
-                                    lambda: None, self.folder / "create") as child:
+                                    lambda: None, self.folder / "create", before_release=lambda: None) as child:
             self.assertEqual(child.wait(timeout=60), 0)
         self.assertTrue(entry["stopped"], entry)
         storage.validate(self.python, directory=False)
@@ -331,7 +537,7 @@ class ActualPython(unittest.TestCase):
 
             def run():
                 python_process.probe(self.python, self.folder, self.env, entry, lambda: None,
-                                     self.folder / mode, mode=mode, ready=waiting)
+                                     self.folder / mode, before_release=lambda: None, mode=mode, ready=waiting)
 
             if mode == "normal":
                 run()
@@ -376,6 +582,6 @@ class ActualPython(unittest.TestCase):
 
         with patch.object(python_process, "wait_ready", wrong), self.assertRaises(Failure):
             python_process.probe(self.python, self.folder, self.env, entry, lambda: None,
-                                 self.folder / "wrong")
+                                 self.folder / "wrong", before_release=lambda: None)
         self.assertFalse(entry["stopped"])
         self.assertFalse((self.folder / "wrong/0.go").exists())

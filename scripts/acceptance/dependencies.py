@@ -72,7 +72,6 @@ class Install:
 
     def guard(self):
         self.run.check_folders()
-        self.run.check_history()
         res.inputs(self.repo)
         if hasattr(self, "python_id"):
             storage.validate(self.python.parent)
@@ -83,16 +82,17 @@ class Install:
             path = self.tmp / name
             storage.validate(path, directory=False)
             require(path.stat().st_size == 0, "npm 設定が変化", 2)
+        self.run.check_history()
 
     def gate(self):
         self.run.observe()
         self.copy.verify(self.data["expected"], self.generated)
         self.guard()
 
-    def command(self, name, *args, kind="python", limit=90):
+    def command(self, name, *args, kind="python", limit=90, browser=None):
         stage = self.data["stage"]
         cwd = self.front if kind in ("npm", "node") else self.copy.work
-        exe = self.chrome if kind == "browser" else {
+        exe = browser if kind == "browser" else {
             "node": self.node, "npm": self.npm, "manager": Path(sys.executable), "python": self.python
         }[kind]
         require(exe.is_absolute() and exe.is_file(), f"{name} 実行ファイルがありません")
@@ -109,14 +109,15 @@ class Install:
         folder = self.tmp / number
         try:
             if name == "probe":
-                python_process.probe(exe, cwd, self.env, entry, self.run.checkpoint, folder)
+                python_process.probe(exe, cwd, self.env, entry, self.run.checkpoint, folder,
+                                     before_release=self.guard)
                 return
             path = self.logs / (number + ".out")
             with path.open("xb") as output, (self.logs / (number + ".log")).open("xb") as errors:
                 if kind in ("python", "manager"):
                     launch = python_process.managed(exe, name, [self.venv, *args], cwd, self.env,
                                                     entry, self.run.checkpoint, folder,
-                                                    output=output, errors=errors)
+                                                    before_release=self.guard, output=output, errors=errors)
                 else:
                     argv = npm_command(self.env, exe, args) if kind == "npm" else [exe, *args]
                     launch = children.managed(argv, cwd, self.env, entry, self.run.checkpoint,
@@ -160,6 +161,7 @@ class Install:
         require(res.numeric(npm)[0] >= 9, "npm lock v3 の対応を確認できません", 2)
         self.planned["npm"] = res.npm_plan(self.front, platform, arch)
         self.planned["tools"] = {"Node": node, "npm": npm, **BROWSER,
+                                 "Headless Shell": BROWSER["Chromium"],
                                  "Playwright": self.planned["npm"]["node_modules/playwright"]}
         self.actual["tools"] = {}
         self.info.update(planned=self.planned, actual=self.actual, platform=platform, arch=arch,
@@ -260,14 +262,18 @@ class Install:
         self.check_browser()
 
     def check_browser(self):
-        chrome, _ = res.browser_files(self.browsers, BROWSER["revision"])
-        if os.name == "nt":
-            version = res.windows_version(chrome)
-        else:
-            self.chrome = chrome
-            version = self.command("browser version", "--version", kind="browser").decode().strip().split()[-1]
-        require(version == BROWSER["Chromium"], "Chromium 実体と予定版が不一致", 2)
-        self.actual["tools"].update(BROWSER)
+        chrome, shell = res.browser_files(self.browsers, BROWSER["revision"])
+        for name, path in (("Chromium", chrome), ("Headless Shell", shell)):
+            if os.name == "nt" and name == "Chromium":
+                version = res.windows_version(path)
+            else:
+                output = self.command(f"{name} version", "--version", kind="browser", browser=path)
+                product, _, version = output.decode("ascii").strip().rpartition(" ")
+                require(product in ("Chromium", "Google Chrome", "Google Chrome for Testing"),
+                        f"{name} 版情報不正", 2)
+            self.actual["tools"][name] = version
+            require(version == self.planned["tools"][name], f"{name} 実体と予定版が不一致", 2)
+        self.actual["tools"]["revision"] = BROWSER["revision"]
 
     def verify(self):
         self.guard()
@@ -278,8 +284,11 @@ class Install:
             self.check_python()
             self.check_npm()
             self.check_browser()
-            require(self.planned == self.actual and self.prior == res.previous(self.run),
-                    "依存の予定・実体・比較元が不一致", 2)
+            require(self.planned == self.actual, "依存の予定・実体が不一致", 2)
+            prior = res.previous(self.run)
+            if prior != self.prior:
+                culprit = prior or self.prior
+                raise Failure(f"比較元の記録が変化（実行ID {culprit[1]}）。{res.RECOVER}", 2)
         except (KeyError, TypeError, IndexError, ValueError, AttributeError):
             raise Failure("導入した依存の実体・版を再照合できません", 2) from None
         self.info["venv_bytes"] = inspect_folder(self.venv)

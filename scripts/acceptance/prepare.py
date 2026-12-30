@@ -64,8 +64,15 @@ def report(data):
             lines.append("実測版  " + "  ".join(f"{key} {v}" for key, v in tools.items()))
         diff = data["dependencies"].get("comparison")
         if diff:
-            lines.append(f"比較元 {diff['previous_id'] or 'なし'}  {diff['status']}")
-            lines.extend(diff["changes"])
+            if diff["previous_id"]:
+                lines.append(f"比較元 {diff['previous_id']}  {diff['planned_status']}")
+            elif diff["status"] != diff["planned_status"]:
+                lines.append(diff["planned_status"])
+            lines.append(diff["status"])
+            if diff["changes"]:
+                lines.extend("実体差  " + change for change in diff["changes"])
+            else:
+                lines.extend("導入予定  " + change for change in diff["planned_changes"])
         else:
             lines.append("依存差 判定不能")
     lines.append(f"証拠  runs/{data['id']}/  自動削除なし")
@@ -141,6 +148,23 @@ class Run:
         except (OSError, ValueError):
             raise RecordingError from None
 
+    def pending_ids(self):
+        # Old .preparing directories carry no ID. Report candidates only,
+        # excluding retries that stopped at the same barrier.
+        ids = []
+        try:
+            for path in self.directory.parent.iterdir():
+                if path == self.directory or not resolution.RUN_ID.fullmatch(path.name):
+                    continue
+                storage.validate(path)
+                data = resolution.read(path / "ledger.json")
+                if data["id"] == path.name and (data["recording"] == "未確定" or
+                        (data["stop"] == "停止未完了" and data["stage"] != "台帳作成")):
+                    ids.append(path.name)
+        except (OSError, ValueError, KeyError, TypeError):
+            return "特定不能"
+        return "、".join(ids) or "特定不能"
+
     def reserve(self):
         try:
             self.runs_id = locations.reserve_runs(self.root)
@@ -152,7 +176,8 @@ class Run:
             try:
                 self.marker.mkdir(mode=0o700)
             except FileExistsError:
-                raise Failure("前回の準備の停止・記録が未確認", 6) from None
+                raise Failure(f"前回の準備の停止・記録が未確認。実行ID候補 {self.pending_ids()}。"
+                              f"{resolution.RECOVER}", 6) from None
             storage.validate(self.marker)
             self.marker_id = locations.identity(self.marker)
         except (OSError, ValueError, RuntimeError):
@@ -336,6 +361,7 @@ class Run:
             complete = COMPLETE
             if "dependencies" in data:
                 complete = resolution.FINISHED
+                resolution.finalize_comparison(data["dependencies"], code == 0)
                 if not code:
                     next_step = "コピー・依存と証拠を保管。試験・受入判定は未実施"
                 elif code in (2, 3, 6):
@@ -361,6 +387,13 @@ class Run:
             except (OSError, ValueError, RecordingError):
                 code = 6 if code == 6 else 7
                 reason = reason or "台帳・結果保存失敗"
+        else:
+            # Both result writes may have failed. Preserve the stop evidence
+            # in the ledger if possible, without ever committing a success.
+            try:
+                self.checkpoint()
+            except RecordingError:
+                pass
         print(text)
         print(f"記録先  {self.directory}  (ledger.json / result.md / result.json)")
         return code

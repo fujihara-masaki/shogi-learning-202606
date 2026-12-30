@@ -41,7 +41,7 @@ def wait_ready(child, folder, role):
     return item
 
 
-def stopped_windows(jobs, handles, records):
+def stopped_windows(jobs, handles, records, expected):
     import windows_job as win
 
     stopped = True
@@ -65,17 +65,18 @@ def stopped_windows(jobs, handles, records):
         if time.monotonic() >= deadline:
             return False
         time.sleep(0.02)
-    return stopped and len(handles) == len(jobs)
+    return stopped and len(handles) == expected
 
 
 @contextmanager
-def managed(python, operation, args, cwd, env, entry, checkpoint, folder, **streams):
+def managed(python, operation, args, cwd, env, entry, checkpoint, folder, *, before_release, **streams):
     """Gate even the venv/seed commands. Job handles stay with the controller."""
     folder.mkdir(mode=0o700)
     storage.validate(folder)
     env = dict(env, AT_INTERPRETER=str(python))
     count = 3 if operation == "probe" else 1
     argv = [str(python), "-I", "-S", "-B", str(CHILD), str(folder), "0", operation, *args]
+    expected = 1
     jobs, handles = [], []
     records = entry["interpreters"] = []
     with ExitStack() as stack:
@@ -99,6 +100,10 @@ def managed(python, operation, args, cwd, env, entry, checkpoint, folder, **stre
                             item["group"] = os.getpgid(item["pid"])
                             require(item["group"] == child.pid, "Python プロセス群が不一致")
                         checkpoint()
+                        before_release()
+                        # Only a released probe can start its next interpreter.
+                        # Count it before touching the file, even if interrupted.
+                        expected = min(role + 2, count)
                         (folder / f"{role}.go").touch(exist_ok=False)
                 except (OSError, ValueError, KeyError, TypeError):
                     raise Failure(GUARD_ERROR) from None
@@ -107,15 +112,15 @@ def managed(python, operation, args, cwd, env, entry, checkpoint, folder, **stre
             if jobs and "pid" in entry:
                 with children.defer_interrupt():
                     try:
-                        confirmed = stopped_windows(jobs, handles, records)
+                        confirmed = stopped_windows(jobs, handles, records, expected)
                     except OSError:
                         confirmed = False
                     entry["stopped"] = confirmed and entry.get("stopped", False)
 
 
-def probe(python, cwd, env, entry, checkpoint, folder, *, mode="normal", ready=None):
+def probe(python, cwd, env, entry, checkpoint, folder, *, before_release, mode="normal", ready=None):
     with managed(python, "probe", [], cwd, env, entry, checkpoint, folder,
-                 output=subprocess.DEVNULL) as child:
+                 before_release=before_release, output=subprocess.DEVNULL) as child:
         if ready:
             ready(entry["interpreters"][-1])
         if mode == "interrupt":

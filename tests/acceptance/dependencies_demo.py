@@ -39,6 +39,11 @@ class Drill(test_prepare.Preparation):
         self.assertEqual(self.review.read_bytes(), before)
         self.assertEqual(data["decision"], resolution.FINISHED)
         self.assertEqual(data["dependencies"]["planned"], data["dependencies"]["actual"])
+        tools = data["dependencies"]["actual"]["tools"]
+        self.assertEqual(tools["Headless Shell"], tools["Chromium"])
+        shell = [c for c in data["children"] if c["executable"].startswith("chrome-headless-shell")]
+        self.assertEqual(len(shell), 2)
+        self.assertTrue(all(c["exit_code"] == 0 and c["stopped"] for c in shell))
         self.assertTrue(proof["guards_unchanged"])
         probe, = [c for c in data["children"] if c["command"] == "probe"]
         for item in probe["interpreters"]:
@@ -47,7 +52,7 @@ class Drill(test_prepare.Preparation):
                 print(f"実 Python PID {item['pid']} 作成 {item['created_filetime']} "
                       f"専用 Job 所属・停止確認済み  ランチャー Job 所属 {item['in_launcher_job']}")
         print(prepare.report(data))
-        print(data["dependencies"]["actual"]["tools"])
+        print(tools)
 
 
 if __name__ == "__main__":
