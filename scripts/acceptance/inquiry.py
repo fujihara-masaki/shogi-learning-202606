@@ -10,8 +10,8 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 import github_read as github
+import locations
 import reviews
-import storage
 from plan import labels, make_plan, paths
 
 MODE = "照会のみ・自動試験なし"
@@ -354,7 +354,9 @@ def decide(result, root, history, revoke):
 
 
 def save(root, result, text):
-    runs = storage.area(root, "runs", create=True)
+    # The staging directory itself must stay outside registered protected folders.
+    locations.reserve_runs(root)
+    runs = root / "runs"
     directory = runs / result["id"]
     # Publish the pair together. Neither file alone is a complete inquiry result.
     with tempfile.TemporaryDirectory(dir=runs, prefix=".tmp-") as staging:
@@ -417,8 +419,12 @@ def main(args):
     print(text)
     try:
         directory = save(root, result, text)
-    except (OSError, ValueError):
-        print(f"照会結果の保存失敗  {root / 'runs' / query_id}  権限・空き容量を確認")
+    except (OSError, ValueError, RuntimeError, locations.EvidenceConflict) as exc:
+        if isinstance(exc, locations.EvidenceConflict):
+            print("照会結果の保存失敗  保存先が登録済みの保護対象と重複しています。"
+                  "ShogiAT の runs と folders.json の登録先を確認してください。")
+        else:
+            print(f"照会結果の保存失敗  {root / 'runs' / query_id}  権限・空き容量を確認")
         # These decisions are set only after publication and readback finish.
         if result["decision"] in ("発行", "撤回"):
             print(f"承認は{result['decision']}済み（レビューID {result['review_id']}）。"
