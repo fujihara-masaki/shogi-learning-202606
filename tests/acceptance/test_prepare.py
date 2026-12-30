@@ -583,3 +583,35 @@ class Preparation(unittest.TestCase):
 
     def test_ignored_env_during_final_pull(self):
         self.check_change_during_final_pull(".env")
+
+    def check_protected_runs(self, protected):
+        runs = self.root / "runs"
+        self.assertFalse(runs.exists())
+        (protected / "marker").write_bytes(b"original")
+        (protected / "sub").mkdir()
+        (protected / "sub" / "dummy.db").write_bytes(b"dummy")
+        protected.rename(runs)
+        protected.mkdir()
+
+        def snapshot():
+            return {path.relative_to(runs): None if path.is_dir() else path.read_bytes()
+                    for path in runs.rglob("*")}
+
+        before = snapshot()
+        with patch("subprocess.Popen") as launch, \
+                patch.object(locations, "write", wraps=locations.write) as write:
+            text = self.run_prepare(7, save=False)
+            launch.assert_not_called()
+            write.assert_not_called()
+        self.assertEqual(snapshot(), before)
+        self.assertFalse(list(protected.iterdir()))
+        self.assertFalse((self.root / ".preparing").exists())
+        self.assertNotIn(prepare.COMPLETE, text)
+        for message in ("保護対象が重複", "保存できません", "runs", "folders.json"):
+            self.assertIn(message, text)
+
+    def test_normal_moved_to_runs_before_reservation(self):
+        self.check_protected_runs(self.normal)
+
+    def test_previous_moved_to_runs_before_reservation(self):
+        self.check_protected_runs(self.previous)

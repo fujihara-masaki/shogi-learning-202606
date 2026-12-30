@@ -73,6 +73,7 @@ class Run:
         self.folders = None
         self.objects = {}
         self.ready = False
+        self.runs_id = None
         self.marker_id = None
 
     def remember(self, path):
@@ -104,6 +105,7 @@ class Run:
     def evidence(self):
         directory = storage.area(self.root, "runs", self.data["id"])
         if (not self.ready or directory is None
+                or locations.identity(directory.parent) != self.runs_id
                 or locations.identity(directory) != self.objects[self.directory]):
             raise RecordingError
 
@@ -116,7 +118,7 @@ class Run:
 
     def reserve(self):
         try:
-            storage.area(self.root, "runs", create=True)
+            self.runs_id = locations.reserve_runs(self.root)
             self.directory.mkdir(mode=0o700)
             self.remember(self.directory)
             self.ready = True
@@ -128,7 +130,7 @@ class Run:
                 raise Failure("前回の準備の停止・記録が未確認", 6) from None
             storage.validate(self.marker)
             self.marker_id = locations.identity(self.marker)
-        except (OSError, ValueError):
+        except (OSError, ValueError, RuntimeError):
             raise RecordingError from None
 
     @contextmanager
@@ -318,7 +320,15 @@ def prepare(root, pr):
             except reviews.Stale:
                 code, reason = 2, "本人・承認履歴・保存状態が変化"
                 run.data["approval"] = "再照合が必要"
-            except RecordingError:
+            except (RecordingError, locations.EvidenceConflict) as exc:
+                if not run.ready:
+                    reason = ("証拠保存先と登録済みの保護対象が重複しています。"
+                              if isinstance(exc, locations.EvidenceConflict) else
+                              "証拠保存先の実体・権限または領域設定を確認できません。")
+                    print(f"準備失敗  終了7  起動なし  {UNTESTED}")
+                    print(reason + "台帳・結果を保存できません。"
+                          "ShogiAT の runs と folders.json の登録先を確認してください。")
+                    return 7
                 code, reason = 7, "台帳の保存・読戻し失敗"
             except KeyboardInterrupt:
                 code, reason = 5, "Ctrl+C による中断"

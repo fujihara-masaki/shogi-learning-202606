@@ -24,6 +24,10 @@ class UnknownUser(Exception):
     pass
 
 
+class EvidenceConflict(Exception):
+    """A registered directory would receive evidence writes."""
+
+
 def owner_key():
     user = reviews.current_user() if os.name == "nt" else str(os.getuid())
     if not user:
@@ -125,14 +129,59 @@ def layout(root, normal, previous, *, create=False):
     return {"normal": str(normal), "previous": str(previous), "ids": ids}
 
 
-def load(root):
-    storage.area(root)
+def read_setting(root):
     path = root / SETTING
-    storage.validate(path, directory=False)
+    try:
+        storage.validate(path, directory=False)
+    except FileNotFoundError:
+        return None
     data = json.loads(path.read_text(encoding="utf-8"), object_pairs_hook=reviews.unique_keys)
     if not isinstance(data, dict) or not all(isinstance(data.get(k), str) for k in ("normal", "previous")):
         raise ValueError("invalid folders")
-    if data != layout(root, Path(data["normal"]), Path(data["previous"])):
+    ids = data.get("ids")
+    if not isinstance(ids, dict):
+        raise ValueError("missing folder IDs")
+    for key in ("normal", "previous", "root", "work"):
+        pair = ids.get(key)
+        if not (isinstance(pair, list) and len(pair) == 2 and all(type(n) is int for n in pair)
+                and pair[1]):
+            raise ValueError("invalid folder ID")
+    return data
+
+
+def reserve_runs(root):
+    """Check the evidence destination independently of the later work checks."""
+    storage.area(root, create=True)
+    data = read_setting(root)
+    protected = []
+    if data is not None:
+        # The original directories can move and be replaced at their old paths.
+        # Compare stored IDs, not just the current names. An unrelated work
+        # error or missing setup must still be reportable in a safe runs folder.
+        ids = data["ids"]
+        protected = [ids["normal"], ids["previous"], ids["work"]]
+        if local_directory(root) != ids["root"]:
+            raise ValueError("management root changed")
+        if any(identity(path) in protected for path in (root, *root.parents)):
+            raise EvidenceConflict
+    runs = storage.area(root, "runs")
+    if runs is None:
+        # A new directory can reuse a deleted folder's file ID. Require
+        # exclusive creation so an intervening move cannot pass as new.
+        runs = root / "runs"
+        runs.mkdir(mode=0o700)
+        storage.validate(runs)
+        return local_directory(runs)
+    runs_id = local_directory(runs)
+    if runs_id in protected:
+        raise EvidenceConflict
+    return runs_id
+
+
+def load(root):
+    storage.area(root)
+    data = read_setting(root)
+    if data is None or data != layout(root, Path(data["normal"]), Path(data["previous"])):
         raise ValueError("folder changed")
     return data
 
