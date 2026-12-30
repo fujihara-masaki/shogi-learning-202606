@@ -214,6 +214,10 @@ class Run:
             self.data["final_snapshot"] = current
             require(current == self.data["observations"][0]["snapshot"], "確定前に PR が更新", 2)
             self.check_history()
+            # The copy could have changed during the last request. End with
+            # one local verification; later consumers must recheck before use.
+            copy.verify(target)
+            self.check_history()
             self.data["latest"] = "最終照合時点で一致"
 
     def finish(self, code, reason):

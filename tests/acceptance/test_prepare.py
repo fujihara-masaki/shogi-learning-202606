@@ -548,3 +548,38 @@ class Preparation(unittest.TestCase):
             data = self.run_prepare(2)
         self.assertEqual(data["final_snapshot"]["base"], "d" * 40)
         self.assertNotEqual(data["expected"]["base"], "d" * 40)
+
+    def check_change_during_final_pull(self, name):
+        verify = copy_check.Copy.verify
+        pull = github.pull
+        checked_repo = None
+        changed = False
+
+        def verified(copy, target):
+            nonlocal checked_repo
+            verify(copy, target)
+            if copy.run.data["stage"] == "最終照合":
+                checked_repo = copy.repo
+
+        def change_before_reply(pr):
+            nonlocal changed
+            response = pull(pr)
+            if checked_repo is not None and not changed:
+                (checked_repo / name).write_bytes(b"late change\n")
+                changed = True
+            return response
+
+        with patch.object(copy_check.Copy, "verify", verified), \
+                patch.object(github, "pull", change_before_reply):
+            data = self.run_prepare(3)
+        self.assertTrue(changed)
+        self.assertFalse(data["local"]["clean"])
+        self.assertIn("追跡差分・未追跡・無視ファイル", data["reason"])
+        self.assertEqual(data["stages"]["最終照合"]["state"], "中止")
+        self.assertEqual((checked_repo / name).read_bytes(), b"late change\n")
+
+    def test_tracked_change_during_final_pull(self):
+        self.check_change_during_final_pull("tracked")
+
+    def test_ignored_env_during_final_pull(self):
+        self.check_change_during_final_pull(".env")
