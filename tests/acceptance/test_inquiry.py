@@ -583,13 +583,15 @@ class InquiryTests(FixedResponses):
         for args, expected in ((["-PR", "92", "-PlanOnly"], 0), (["-PR", "92"], 0),
                                (["-PR", "0"], 2), (["-PR", "92", "-Manual"], 2),
                                (["-PR", "92", "-ReviewAndRun"], 2),
-                               (["-PR", "92", "-RevokeReview"], 2)):
+                               (["-PR", "92", "-RevokeReview"], 2),
+                               (["-PR", "92", "-PrepareOnly"], 2)):
             with self.subTest(args=args):
                 proc = subprocess.run(entry + args, cwd=cwd, env=env,
                                       input=b"y\n", capture_output=True, timeout=20)
                 self.assertEqual(proc.returncode, expected, proc.stderr)
         reports = list(self.root.glob("runs/*/result.json"))
-        self.assertEqual(len(reports), 4)
+        self.assertEqual(len(reports), 5)
+        self.assertFalse((self.root / "work").exists())
         for file in reports:
             result = json.loads(file.read_text(encoding="utf-8"))
             self.assertEqual(result["approval"], "未登録")
