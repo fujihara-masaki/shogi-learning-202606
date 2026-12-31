@@ -173,7 +173,7 @@ try {
 **許可の境界**　`isolated-1` は独立 clone、PyPI、npm registry、Playwright 配布元と導入処理を含みます。AT2b ではそのうち [管理側で照合する3ファイル](../scripts/acceptance/resolution.py) が #96 マージ時の SHA-256 と一致する場合だけ続行します。要件や lock が変わる PR は一度保留します。変更内容を管理側でもレビューし、取得元・処理・許可範囲を広げる場合は準備条件を改版して再承認します。信頼できない PR は承認しないでください。Job は同じアカウントで実行する任意コードの隔離機能を持ちません。
 
 1. 準備中も本人、レビュー ID、`prepare`、版、PR 全差分、保護先、コピーの実体・内容を再照合します。TEMP、ホーム、npm キャッシュ、ブラウザ保存先を実行別に分けます。親の DB 設定、認証情報、Python・Node・Playwright の上書き値を渡しません。pip 設定とキャッシュは無効、npm の利用者・全体設定は専用の空ファイルです。コピー内の `.npmrc`、`pip.ini`、`npm-shrinkwrap.json` などは拒否します。
-2. 管理用 Python でコピー内の `backend\.venv` を新規作成します。専用 venv の起動時には、[実行ファイルと設定の同一性](#実-python-の起動診断)を確認します。Windows では起動時の Job に加え、**実際の Python ごとに管理側が別の専用 Job を作ります**。管理側の小さなプログラムが site 初期化前に自分自身を登録し、管理側は PID、作成時刻と `IsProcessInJob` を照合します。各実体の起動を台帳に記録し、実行許可（`.go`）を渡す直前にも保護対象・本人・承認履歴を確認します。撤回や変更を検出した場合は許可せず、今回起動したプロセスを停止します。ランチャーの Job を継承しなかった場合も実体用の Job 所属が必須です。対象 venv の絶対パスで実 Python → 子 → 孫の順に動かし、孫のループバック待受の所有者と全実体の終了も確認します。失敗時は対象依存を入れません。
+2. 既存 venv を管理用に使い、隔離前に確定した基盤 Python からコピー内の `backend\.venv` を新規作成します。専用 venv の起動時には、[実行ファイルと設定の同一性](#実-python-の起動診断)を確認します。Windows では起動時の Job に加え、**実際の Python ごとに管理側が別の専用 Job を作ります**。管理側の小さなプログラムが site 初期化前に自分自身を登録し、管理側は PID、作成時刻と `IsProcessInJob` を照合します。各実体の起動を台帳に記録し、実行許可（`.go`）を渡す直前にも保護対象・本人・承認履歴を確認します。撤回や変更を検出した場合は許可せず、今回起動したプロセスを停止します。ランチャーの Job を継承しなかった場合も実体用の Job 所属が必須です。対象 venv の絶対パスで実 Python → 子 → 孫の順に動かし、孫のループバック待受の所有者と全実体の終了も確認します。失敗時は対象依存を入れません。
 3. 同梱 wheel から専用 venv にだけ pip を導入します。PyPI で `backend/requirements.txt` の下限以上、推移依存を含む通常の数値版の wheel に絞って事前解決します。取得元と SHA-256 を確認した一覧を使い、再解決をせずに導入します。導入報告・実体・`pip check` を照合します。
 4. コピーの `frontend` で `npm.cmd ci --ignore-scripts --no-audit --no-fund` を実行します。lock、対象 OS・CPU、導入一覧と各パッケージを照合します。ローカルの Playwright 1.61.0 の CLI で `install chromium` を実行します。暗黙の CLI 取得・既設ブラウザへの切替はありません。ブラウザ定義、revision 1228 の Chromium 本体と Headless Shell の完了印・実行形式・版（両方 149.0.7827.55）を導入直後と最終照合で確認します。Windows の本体はファイルの版情報、Headless Shell は専用 Job での `--version` の出力・終了コード・停止を確認します。版表示は起動経路の検査です。配布物全体の完全性や描画動作は保証しません。アプリも E2E も起動しません。
 5. 最後に承認・版・追跡差分と生成先を再検査します。準備開始時の空きは依存用に暫定 **3 GiB 以上**、依存の通信は各600秒、その他の依存コマンドは原則90秒、停止確認は5秒単位です。通常操作では複数回の GitHub API 再照会もあるため、利用制限時には時間を置きます。
@@ -197,33 +197,34 @@ try {
 
 ## Windows 11 受入手順
 
-一般権限の **Windows PowerShell 5.1** を、前回と同じ信頼済みプロジェクトのルートで開きます。Microsoft Store 版を基盤とする既存の `backend\.venv`（Python 3.12.10）を使い、Git for Windows、Node 24 系と同梱 npm、本人用ローカル NTFS の TEMP に **空き4 GiB 以上**を用意します。GitHub、PyPI・files.pythonhosted.org、registry.npmjs.org、cdn.playwright.dev と公式の転送先への HTTPS 通信が必要です。大きなブラウザ取得を含みます。配布元の制限や証明書エラーは未完了として記録します。
-
-PR の変更を確認し、次を一度実行します。PR 番号と本文の最終 head を使います。既存設定の保存・変更、実 PR の承認、保護先登録、異常系の手動再現、管理者権限、実行ポリシー変更は不要です。練習は試験プロセス内だけで `LOCALAPPDATA` を一時領域に切り替え、使い捨て Git、固定応答、通常用に転用できない承認、ダミー DB を使います。
+**第1段階は先行試験1件だけです。** 一般権限の **Windows PowerShell 5.1** を、前回と同じ信頼済みプロジェクトのルートで開きます。Microsoft Store 版を基盤とする既存の `backend\.venv`（Python 3.12.10）、Git for Windows、本人用ローカル NTFS の TEMP、GitHub への HTTPS 通信を使います。PR の変更を確認し、下のブロックを `$probeOnly = $true` のまま一度実行してください。PR 番号と本文の最終 head を使います。既存設定の変更、実 PR の承認、管理者権限、実行ポリシー変更は不要です。
 
 確認用フォルダーは管理用 Python の `tempfile.mkdtemp()` で TEMP 内に新規作成します。PowerShell とのパス受渡しには文字化けを避けるため UTF-8 と Base64 を使います。Git 展開前に本人所有・継承遮断・アクセス規則を、展開後に `--check-materials` でフォルダーと固定資材3件の権限・SHA-256 を確認します。失敗時は権限を変更せず、そこで停止します。
 
-続いて **実 Python の正常起動・子・孫の1件を先行確認** します。失敗・スキップなら診断を表示して停止します。成功時だけ残り167件、AT2a 隔離練習、AT2b 依存実取得練習に進みます。先行した1件は再実行しません。練習で新しく作る venv ではその都度、安全確認を行います。
+専用 venv を新規作成し、生成元・実体・パッケージ領域の照合、実 Python の起動元・子・孫の Job 所属、待受と停止を確認します。pip 導入、依存の取得、残りの試験、練習は行いません。失敗・スキップ時は停止します。停止未確認のまま再実行しないでください。
 
-通常は `$probeOnly = $false` のまま一度実行してください。**切り分けだけが必要な場合**は下の1行を `$probeOnly = $true` にすると、同じ head・ACL・固定資材検査と先行1件だけで終了します。依存を取得せず、受入完了にも数えません。停止未確認のまま再実行しないでください。
+**第2段階は先行成功後だけ**です。全件確認の際は同じブロックの `$probeOnly` を `$false` にします。新しい確認先で先行1件と残り173件を各1回、続いて AT2a 隔離練習、AT2b 依存実取得練習を行います。Node 24 系と同梱 npm、TEMP に空き4 GiB 以上、PyPI・files.pythonhosted.org・registry.npmjs.org・cdn.playwright.dev と公式の転送先への HTTPS 通信が必要です。練習は試験プロセス内だけで `LOCALAPPDATA` を切り替え、使い捨て Git、固定応答、練習用承認、ダミー DB を使います。
 
 ```powershell
 & {
     $ErrorActionPreference = 'Stop'
     if ($PSVersionTable.PSVersion.ToString(2) -ne '5.1') { throw 'Windows PowerShell 5.1 を使用してください' }
-    $probeOnly = $false
+    $probeOnly = $true
     $number = Read-Host 'AT2b の PR 番号'
     $expected = Read-Host 'PR 本文の最終 head（40桁）'
     if ($number -notmatch '^[1-9][0-9]*$' -or $expected -cnotmatch '^[0-9a-f]{40}$') { throw '番号・SHA 不正' }
     $python = (Get-Item -LiteralPath '.\backend\.venv\Scripts\python.exe').FullName
     & $python -I -S -B -c "import sys; print(sys.version); sys.exit(sys.version_info[:3] != (3,12,10))"
     if ($LASTEXITCODE) { throw '前回の Python 3.12.10 を確認してください' }
-    $node = node.exe --version
-    if ($LASTEXITCODE -or $node -notmatch '^v24\.') { throw 'Node.js 24 系を確認してください' }
-    Get-Command npm.cmd -CommandType Application | Out-Null
     $drive = [IO.DriveInfo]::new([IO.Path]::GetPathRoot($env:TEMP))
-    if ($drive.DriveFormat -ne 'NTFS' -or $drive.DriveType -ne 'Fixed' -or $drive.AvailableFreeSpace -lt 4294967296) {
-        throw 'ローカル NTFS の TEMP と空き 4 GiB 以上が必要です'
+    if ($drive.DriveFormat -ne 'NTFS' -or $drive.DriveType -ne 'Fixed') {
+        throw '本人用ローカル NTFS の TEMP が必要です'
+    }
+    if (!$probeOnly) {
+        $node = node.exe --version
+        if ($LASTEXITCODE -or $node -notmatch '^v24\.') { throw 'Node.js 24 系を確認してください' }
+        Get-Command npm.cmd -CommandType Application | Out-Null
+        if ($drive.AvailableFreeSpace -lt 4294967296) { throw 'TEMP に空き 4 GiB 以上が必要です' }
     }
     $before = Get-ChildItem Env: | Sort-Object Name
     $here = (Get-Location).Path
@@ -268,10 +269,10 @@ print(base64.b64encode(str(folder).encode('utf-8')).decode('ascii'))
         if ($probeOnly) {
             & $python -I -S -B .\tests\acceptance\windows_suite.py --probe-only
             if ($LASTEXITCODE) { throw '実 Python の先行確認未完了' }
-            '先行確認のみ完了。残りの専用テスト・練習は未実施'
+            "先行確認のみ完了  $revision  残りの専用テスト・練習は未実施"
             return
         }
-        & $python -I -S -B .\tests\acceptance\windows_suite.py --expected 168
+        & $python -I -S -B .\tests\acceptance\windows_suite.py --expected 174
         if ($LASTEXITCODE) { throw '専用テストの失敗・スキップ・件数不一致。練習中止' }
         & $python -I -S -B .\tests\acceptance\prepare_demo.py
         if ($LASTEXITCODE) { throw '初期検査の練習未完了' }
@@ -286,17 +287,26 @@ print(base64.b64encode(str(folder).encode('utf-8')).decode('ascii'))
 }
 ```
 
-**合格条件**
+**先行試験の合格条件**
 
-- 最終 head 一致、先行1件と残り167件がともに `OK` で「専用テスト 168 件成功（先行1件を含む）」、失敗・スキップ0。両入口、NTFS、実 Python の通常終了・中断・時間切れ、起動確認中の撤回・本人変更・保護先変更、無関係な待受・再占有した新所有者の保護を含みます。実行ポリシーで制限された項目は未確認です。
+- head と固定資材3件が一致。`専用 venv  home=基盤 Python 一致` と `AT2B site prefix=1 packages=1 pip=absent` を表示。実 Python 3実体の `in_job=True`、作成時刻一致、`stopped=True`、孫の `released=True` を確認して `Ran 1 test`、`OK`、`先行確認のみ完了` で終了。先行成功だけでは全件合格になりません。
+- 失敗したら `AT2B base`、`AT2B path`、`AT2B site`、失敗段階と停止判定のうち表示された項目を確認します。パスやログ原文は共有しないでください。
+
+**全件確認の合格条件**
+
+- 最終 head 一致、先行1件と残り173件がともに `OK` で「専用テスト 174 件成功（先行1件を含む）」、失敗・スキップ0。両入口、NTFS、実 Python の通常終了・中断・時間切れ、起動確認中の撤回・本人変更・保護先変更、無関係な待受・再占有した新所有者の保護を含みます。実行ポリシーで制限された項目は未確認です。
 - 既存のオフライン練習は独立コピー2件、同じレビュー ID、追加承認0回、元の PowerShell 待受 `in_job=True`、別 PID の新所有者 `in_job=False`、保護対象不変です。
 - 実取得の練習は Python 3実体の「専用 Job 所属・停止確認済み」、実測版に Chromium と Headless Shell がともに `149.0.7827.55`、**依存準備完了・対象アプリの試験未実施・受入未判定**、記録確定、比較元なし、追加承認0回、保護対象・環境・現在位置不変、終了0。再準備・依存差と異常系は専用テストで自動確認します。
 - 失敗時は練習先の `ShogiAT\runs\<実行ID>` と `work` を保全します。`logs` はローカル限定です。実 Python の所属や終了を確認できない場合は `children[].interpreters` の PID・作成時刻・所属・停止と待受を確認し、停止不明なら再実行も整理も保留します。安全な起動経路を実証できなければ、Python 起動・停止対応を独立した修正に分け、実導入は保留します。戻す際は従来の照会と手動準備に戻ります。共有するのは SHA、版、件数、工程、終了コード、個人情報を除いた理由だけです。
 
 ### 実 Python の起動診断
 
-Windows の [venv ランチャー](https://github.com/python/cpython/blob/v3.12.10/PC/launcher.c#L1956-L1959)は自身のパスを実 Python に渡し、[Store 版](https://github.com/python/cpython/blob/v3.12.10/PC/python_uwp.cpp#L164-L179)が `sys.executable` に反映します。TEMP などが転送されると、ファイルを開くときとプロセスを作るときのパスが異なる場合があります。[CPython 3.12.10 の venv](https://github.com/python/cpython/blob/v3.12.10/Lib/venv/__init__.py#L188-L199) に合わせ、Windows では専用 venv の転送先を解決し、元と同じ実体と確認してから起動します。既存の管理用 Python の指定は変えません。
+CPython 3.12.10 の [EnvBuilder](https://github.com/python/cpython/blob/v3.12.10/Lib/venv/__init__.py#L158-L167) は `sys._base_executable` から生成元を決め、[その親を home に記録](https://github.com/python/cpython/blob/v3.12.10/Lib/venv/__init__.py#L211-L223)します。[Windows ランチャー](https://github.com/python/cpython/blob/v3.12.10/PC/launcher.c#L1905-L1959) は `home` 配下の python.exe を呼び、自身のパスを渡します。専用 venv の `home` が管理用 venv の Scripts を指すと、そのランチャーをもう一度通り、実 Python からは管理用 venv に見えます。`executable` と `command` に作成を担当した管理用 Python が記録されること自体は正常です。
 
+[Store 版の起動処理](https://github.com/python/cpython/blob/v3.12.10/PC/python_uwp.cpp#L115-L179) は既知の LocalAppData フォルダーを使い、基盤実行ファイルとランチャーを区別します。[基盤情報がない場合の決定処理](https://github.com/python/cpython/blob/v3.12.10/Modules/getpath.py#L403-L410) ではランチャー自身が基盤として扱われることがあります。通常環境の情報を隔離先に戻さず、管理プロセスの `sys._base_executable` と既存 venv の `home` を照合します。専用 Job に登録した生成処理で、設定を書き出す前にその基盤を生成元に指定します。作成直後と専用 venv の起動前に `home` を再検査し、Scripts 内に別の pyvenv.cfg があれば停止します。
+
+- `AT2B base` の `source` は管理側で選択した基盤の分類です。`isolated` は隔離先が認識した `sys._base_executable` の比較結果で、`base` は選択済み基盤、`launcher` はそのプロセスのランチャー、`other` はそれ以外です。生成元は管理側が選択したものに固定します。`runtime=1` は Python 版・基盤 prefix・Windows で実際に読み込まれた実行ファイルのパスが管理側と一致したことを表します。
+- `AT2B site` は site 初期化後の専用 prefix、パッケージ領域、pip の所在を示します。新規作成時は `pip=absent`、同梱 pip 導入後は `pip=local` が必要です。全件確認では専用 venv にだけ同梱 pip を導入して実体を照合します。
 - `AT2B path` の `expected` は管理側の指定、`actual` は実 Python が認識したパスの分類です。表示は `windowsapps`、`localcache`、`temp`、`other` に限ります。これらは場所の手掛かりで、許可条件には使いません。
 - `1` は一致・合格、`0` は不一致、`x` は確認できなかった項目です。`lexical` はパス表記、`resolved` は実体パスの比較です。両者だけで同一性を決めません。起動前に管理側が取得したボリュームとファイル ID を、起動元・子・孫がそれぞれ自分のパスから取得した値と照合します。
 - `layout`（専用 venv の配置）、`file`（python.exe）、`bin`（Scripts）、`root`（専用 venv）、`cfg`（pyvenv.cfg）、`private`（システムのパッケージを無効化）がすべて `1` の場合だけ Job 登録に進みます。同じパス表記でも実体が異なれば停止します。導入時は設定ファイルのハッシュと、site 初期化後の `sys.prefix` が専用 venv で基盤 Python と異なることも確認します。

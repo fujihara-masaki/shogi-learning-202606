@@ -246,3 +246,76 @@ class WindowsOrderTests(unittest.TestCase):
 
     def test_wrong_count_stops(self):
         self.assertEqual(self.exercise(expected=3), (False, []))
+
+
+class BaseTests(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        self.manager = self.root / "manager/Scripts/python.exe"
+        self.base = self.root / "WindowsApps/package/python.exe"
+        for exe in (self.manager, self.base):
+            exe.parent.mkdir(parents=True)
+            exe.touch()
+        self.cfg = self.manager.parent.parent / "pyvenv.cfg"
+        self.cfg.write_text(f"home = {self.base.parent}\n", encoding="utf-8")
+
+    def test_windows_manager_home_corroborates_trusted_base(self):
+        python_process.windows_base(self.manager, self.base)
+        for home in (self.manager.parent, self.root / "unknown"):
+            self.cfg.write_text(f"home = {home}\n", encoding="utf-8")
+            with self.assertRaises(Failure):
+                python_process.windows_base(self.manager, self.base)
+
+    def test_nested_or_ambiguous_generator_denied(self):
+        with self.assertRaises(Failure):
+            python_process.windows_base(self.manager, self.manager)
+        self.cfg.write_text(self.cfg.read_text(encoding="utf-8") * 2, encoding="utf-8")
+        with self.assertRaises(Failure):
+            python_process.windows_base(self.manager, self.base)
+        self.cfg.write_text(f"home = {self.base.parent}\n", encoding="utf-8")
+        (self.base.parent.parent / "pyvenv.cfg").touch()
+        with self.assertRaises(Failure):
+            python_process.windows_base(self.manager, self.base)
+
+    def test_creator_does_not_use_isolated_launcher_as_home(self):
+        base = Path(sys._base_executable)
+        isolated = self.manager.with_name(base.name)
+        target = self.root / "dedicated"
+        with patch.object(sys, "_base_executable", str(isolated)):
+            python_child.create_venv(target, base)
+            self.assertEqual(sys._base_executable, str(isolated))
+        self.assertEqual(python_process.cfg_home(target / "pyvenv.cfg"), base.parent)
+        self.assertFalse(list(target.rglob("pip-*.dist-info")))
+
+    def test_reject_redirect_to_manager_before_launch(self):
+        target = self.root / "target"
+        target.mkdir()
+        exe = target / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
+        exe.parent.mkdir()
+        cfg = target / "pyvenv.cfg"
+        shadow = exe.parent / "pyvenv.cfg"
+        for redirect in (True, False):
+            source = self.manager if redirect else Path(sys._base_executable)
+            cfg.write_text(f"home = {source.parent}\n", encoding="utf-8")
+            if not redirect:
+                shadow.touch()
+            entry = {}
+            with patch.object(python_process.children, "managed") as launch, self.assertRaises(Failure):
+                python_process.probe(exe, self.root, {}, entry, lambda: None,
+                                     self.root / str(redirect), before_release=lambda: None)
+            launch.assert_not_called()
+            self.assertNotIn("pid", entry)
+
+    def test_isolated_base_relation_and_loaded_image(self):
+        base = dict(executable=str(self.base), **python_child.runtime())
+        raw = io.StringIO()
+        with patch.dict(os.environ, AT_BASE=json.dumps(base)), redirect_stderr(raw), \
+                patch.object(sys, "executable", str(self.manager)), \
+                patch.object(sys, "_base_executable", str(self.manager)):
+            self.assertEqual(python_child.check_runtime(0), self.base)
+            with patch.object(python_child, "runtime", return_value=dict(python_child.runtime(), image="other")), \
+                    self.assertRaises(RuntimeError):
+                python_child.check_runtime(0)
+        self.assertIn("source=windowsapps isolated=launcher runtime=1", raw.getvalue())
+        self.assertIn("runtime=0", raw.getvalue())
+        self.assertNotIn(str(self.root), raw.getvalue())

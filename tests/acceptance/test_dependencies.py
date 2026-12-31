@@ -517,12 +517,17 @@ class ActualPython(unittest.TestCase):
         if os.name != "nt":
             (venv / "lib64").mkdir()
         self.python = venv / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
-        entry = {}
+        entry = self.creator = {}
         with python_process.managed(sys.executable, "venv", [venv], self.folder, self.env, entry,
                                     lambda: None, self.folder / "create", before_release=lambda: None) as child:
             self.assertEqual(child.wait(timeout=60), 0)
         self.assertTrue(entry["stopped"], entry)
         storage.validate(self.python, directory=False)
+        self.assertEqual(python_process.cfg_home(venv / "pyvenv.cfg"), Path(sys._base_executable).parent)
+        if os.name == "nt":
+            self.assertTrue(entry["runtime_jobs_empty"] and entry["launcher_stopped"])
+            creator, = entry["interpreters"]
+            self.assertTrue(creator["in_job"] and creator["stopped"])
 
     def exercise(self, mode):
         entry = {}
@@ -540,6 +545,9 @@ class ActualPython(unittest.TestCase):
                                      self.folder / mode, before_release=lambda: None, mode=mode, ready=waiting)
 
             if mode == "normal":
+                print("\n" + python_process.diagnosis(self.creator, "venv", self.folder / "create/stderr.log"),
+                      flush=True)
+                print("専用 venv  home=基盤 Python 一致", flush=True)
                 run()
                 print("\n" + python_process.diagnosis(entry, "probe", self.folder / mode / "stderr.log"),
                       flush=True)
@@ -551,7 +559,9 @@ class ActualPython(unittest.TestCase):
             self.assertTrue(entry["stopped"], entry)
             runtimes = entry["interpreters"]
             stderr = (self.folder / mode / "stderr.log").read_bytes()
+            self.assertIn(b"AT2B site prefix=1 packages=1 pip=absent", stderr)
             for role in range(3):
+                self.assertIn(f"AT2B base role={role} ".encode("ascii"), stderr)
                 self.assertIn(f"AT2B role={role} ".encode("ascii"), stderr)
                 self.assertIn(f"AT2B path role={role} ".encode("ascii"), stderr)
             self.assertEqual(len({i["pid"] for i in runtimes}), 3)
@@ -570,6 +580,29 @@ class ActualPython(unittest.TestCase):
 
     def test_python_normal(self):
         self.exercise("normal")
+
+    def test_bundled_pip_only_in_new_venv(self):
+        # No registry. Use the same guarded seed and inventory as installation.
+        target = self.python.parent.parent
+        python_process.probe(self.python, self.folder, self.env, {}, lambda: None,
+                             self.folder / "probe", before_release=lambda: None)
+        for command in ("seed", "versions"):
+            entry = {}
+            folder = self.folder / command
+            with python_process.managed(self.python, command, [target], self.folder, self.env,
+                                        entry, lambda: None, folder, before_release=lambda: None) as child:
+                output, _ = child.communicate(timeout=90)
+                self.assertEqual(child.returncode, 0)
+            self.assertTrue(entry["stopped"])
+            if os.name == "nt":
+                item, = entry["interpreters"]
+                self.assertTrue(item["in_job"] and item["stopped"] and entry["runtime_jobs_empty"])
+        self.assertIn(b"AT2B site prefix=1 packages=1 pip=local", (folder / "stderr.log").read_bytes())
+        version, installed = json.loads(output)
+        self.assertEqual(version, sys.version.split()[0])
+        self.assertEqual([name for name, _ in installed], ["pip"])
+        self.assertEqual(len(list(target.rglob("site-packages/pip/__init__.py"))), 1)
+        self.tmp.cleanup()
 
     def test_python_interrupt(self):
         self.exercise("interrupt")

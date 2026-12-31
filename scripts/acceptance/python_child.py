@@ -32,6 +32,47 @@ def location(path):
     return next((label for label in ("windowsapps", "localcache", "temp") if label in parts), "other")
 
 
+def runtime():
+    image = ""
+    if os.name == "nt":
+        import _winapi
+        image = _winapi.GetModuleFileName(0)
+        if not image or len(image) >= 259:
+            raise RuntimeError("cannot identify loaded Python image")
+    return {"prefix": sys.base_prefix, "version": sys.version, "image": image}
+
+
+def check_runtime(role):
+    base = json.loads(os.environ["AT_BASE"])
+    source = Path(base.pop("executable"))
+    isolated = Path(sys._base_executable or "")
+    relation = ("base" if isolated == source else
+                "launcher" if isolated == Path(sys.executable) else "other")
+    matched = runtime() == base
+    print(f"AT2B base role={role} source={location(source)} isolated={relation} runtime={int(matched)}",
+          file=sys.stderr, flush=True)
+    if not matched or not source.is_absolute():
+        raise RuntimeError("unexpected base Python runtime")
+    return source
+
+
+def create_venv(target, source):
+    import venv
+
+    class Builder(venv.EnvBuilder):
+        def ensure_directories(self, env_dir):
+            context = super().ensure_directories(env_dir)
+            # CPython uses python_dir for both home and the launcher copy
+            # source. Bind them together before create_configuration/setup_python.
+            if Path(context.python_exe) != Path(source.name):
+                raise RuntimeError("unexpected Python executable name")
+            context.executable = str(source)
+            context.python_dir = str(source.parent)
+            return context
+
+    Builder(with_pip=False, symlinks=False).create(target)
+
+
 def file_id(path, directory):
     # Compare the volume and file index (samefile), never just a name or content.
     info = path.lstat()
@@ -97,11 +138,40 @@ def check_interpreter(role, operation, args):
     raise RuntimeError("unexpected interpreter")
 
 
+def check_site(target, empty):
+    import importlib.util
+    import site
+
+    site.main()
+    import sysconfig
+    root = target.resolve(strict=True)
+    prefix = (target.samefile(sys.prefix) and target.samefile(sys.exec_prefix)
+              and not target.samefile(sys.base_prefix)
+              and target.samefile(Path(sys.executable).parent.parent)
+              and file_id(target, True) == json.loads(os.environ["AT_VENV_IDS"])["root"])
+    paths = sysconfig.get_paths()
+    packages = {Path(paths[key]).resolve(strict=True) for key in ("purelib", "platlib")}
+    visible = {Path(path).resolve(strict=True) for path in sys.path
+               if Path(path).name.lower() in ("site-packages", "dist-packages")}
+    private = (not site.ENABLE_USER_SITE and packages == visible
+               and all(path.is_relative_to(root) for path in packages)
+               and Path(paths["scripts"]).samefile(Path(sys.executable).parent))
+    spec = importlib.util.find_spec("pip")
+    pip = "absent" if spec is None else "outside"
+    if spec and spec.origin and Path(spec.origin).resolve(strict=True).parent.parent in packages:
+        pip = "local"
+    print(f"AT2B site prefix={int(prefix)} packages={int(private)} pip={pip}", file=sys.stderr, flush=True)
+    if not prefix or not private or pip != ("absent" if empty else "local"):
+        raise RuntimeError("unexpected venv site or pip destination")
+    return packages
+
+
 def main(role):
     folder, _, operation, *args = sys.argv[1:]
     folder = Path(folder)
     if operation == "probe":
         diagnostic(role, "start")
+    source = check_runtime(role)
     check_interpreter(role, operation, args)
     identity = {"pid": os.getpid(), "role": role}
     if os.name == "nt":
@@ -126,10 +196,11 @@ def main(role):
     wait_for(folder / f"{role}.go")
 
     if operation == "venv":
-        import venv
-        venv.EnvBuilder(with_pip=False, symlinks=False).create(args[0])
+        create_venv(args[0], source)
         return
     if operation == "probe":
+        if role == 0:
+            check_site(Path(os.environ["AT_INTERPRETER"]).parent.parent, empty=True)
         if role == 2:
             wait_for(folder / "release")
             listener.close()
@@ -141,13 +212,7 @@ def main(role):
                            stdout=subprocess.DEVNULL, stderr=sys.stderr, check=True, timeout=90)
         return
 
-    import site
-    site.main()
-    target = Path(args.pop(0))
-    if (not target.samefile(sys.prefix) or target.samefile(sys.base_prefix)
-            or not target.samefile(Path(sys.executable).parent.parent)
-            or file_id(target, True) != json.loads(os.environ["AT_VENV_IDS"])["root"]):
-        raise RuntimeError("unexpected venv")
+    packages = check_site(Path(args.pop(0)), empty=operation == "seed")
     if operation == "seed":
         # Use ensurepip's bundled wheel in this very process. No unguarded
         # ensurepip subprocess and no package installation in the manager.
@@ -157,8 +222,12 @@ def main(role):
         args = ["install", "--no-index", "--no-deps", str(wheel)]
     elif operation == "versions":
         import importlib.metadata
-        print(json.dumps([sys.version.split()[0], [
-            [p.metadata["Name"], p.version] for p in importlib.metadata.distributions()]]))
+        installed = []
+        for dist in importlib.metadata.distributions():
+            if Path(dist.locate_file("")).resolve(strict=True) not in packages:
+                raise RuntimeError("package outside dedicated venv")
+            installed.append([dist.metadata["Name"], dist.version])
+        print(json.dumps([sys.version.split()[0], installed]))
         return
     elif operation != "pip":
         raise ValueError

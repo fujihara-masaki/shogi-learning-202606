@@ -4,6 +4,7 @@ import os
 import re
 import secrets
 import subprocess
+import sys
 import time
 from contextlib import ExitStack, contextmanager
 from pathlib import Path
@@ -15,6 +16,50 @@ from copy_check import Failure, require
 
 CHILD = Path(__file__).with_name("python_child.py").resolve()
 GUARD_ERROR = "実 Python の PID・作成時刻・専用 Job 所属を確認できません"
+
+
+def cfg_home(path):
+    values = []
+    for line in path.read_text(encoding="utf-8").splitlines():
+        key, sep, value = line.partition("=")
+        if key.strip().lower() == "home" and sep:
+            values.append(Path(value.strip()))
+    require(len(values) == 1 and values[0].is_absolute() and ".." not in values[0].parts,
+            "pyvenv.cfg の基盤 Python を確認できません")
+    return values[0]
+
+
+def windows_base(manager, base):
+    # The Store's package-specific python.exe can be an App Execution Alias.
+    # Keep the exact path known to the trusted launcher, never search PATH.
+    require(base.name.lower() == "python.exe" and os.path.lexists(base),
+            "管理用 Python の基盤が見つかりません")
+    if manager.parent.name.lower() == "scripts":
+        require(not os.path.lexists(manager.parent / "pyvenv.cfg")
+                and cfg_home(manager.parent.parent / "pyvenv.cfg") == base.parent
+                and not manager.parent.samefile(base.parent),
+                "管理用 venv と基盤 Python の対応が不一致")
+    require(not any(os.path.lexists(parent / "pyvenv.cfg")
+                    for parent in (base.parent, base.parent.parent)),
+            "別の venv を生成元には使用できません")
+
+
+def trusted_base():
+    # The controller still has the normal profile. The isolated creator may
+    # report its launcher as _base_executable when known folders are hidden.
+    base = Path(sys._base_executable or "")
+    require(base.is_absolute() and ".." not in base.parts, "基盤 Python が不明です")
+    if os.name == "nt":
+        windows_base(Path(sys.executable), base)
+    return dict(executable=str(base), **python_child.runtime())
+
+
+def verify_home(target, base):
+    cfg = target / "pyvenv.cfg"
+    storage.validate(cfg, directory=False)
+    require(not os.path.lexists(target / ("Scripts" if os.name == "nt" else "bin") / "pyvenv.cfg")
+            and cfg_home(cfg) == Path(base["executable"]).parent,
+            "専用 venv の home が管理側で確認した基盤と不一致")
 
 
 def verify_windows(item, job, launcher_job, stack):
@@ -85,6 +130,10 @@ EVENT = re.compile(rb"AT2B role=[012] pid=\d+ step=(?:start|joined|interpreter_m
 PATH_EVENT = re.compile(rb"AT2B path role=[012] expected=(?:windowsapps|localcache|temp|other) "
                         rb"actual=(?:windowsapps|localcache|temp|other) lexical=[01] resolved=[01x] "
                         rb"layout=[01] file=[01x] bin=[01x] root=[01x] cfg=[01x] private=[01x]")
+BASE_EVENT = re.compile(rb"AT2B base role=[012] source=(?:windowsapps|localcache|temp|other) "
+                        rb"isolated=(?:base|launcher|other) runtime=[01]")
+SITE_EVENT = re.compile(rb"AT2B site prefix=[01] packages=[01] pip=(?:absent|local|outside)")
+EVENTS = (EVENT, PATH_EVENT, BASE_EVENT, SITE_EVENT)
 
 
 def api_error(exc):
@@ -111,7 +160,7 @@ def diagnosis(entry, operation, log):
         with log.open("rb") as stream:
             lines.append(f"stderr_bytes={log.stat().st_size}")
             for line in stream.read(8192).splitlines():
-                if len(line) <= 180 and (EVENT.fullmatch(line) or PATH_EVENT.fullmatch(line)):
+                if len(line) <= 180 and any(event.fullmatch(line) for event in EVENTS):
                     lines.append(line.decode("ascii"))
     except (OSError, ValueError):
         lines.append("stderr unavailable")
@@ -149,9 +198,13 @@ def managed(python, operation, args, cwd, env, entry, checkpoint, folder, *, bef
 @contextmanager
 def _launch(python, operation, args, cwd, env, entry, checkpoint, folder, *, before_release, **streams):
     entry.update(role=0, phase="interpreter", interpreters=[])
-    env = dict(env, AT_INTERPRETER=str(python))
-    if operation != "venv":
+    base = trusted_base()
+    env = dict(env, AT_INTERPRETER=str(python), AT_BASE=json.dumps(base))
+    if operation == "venv":
+        require(Path(python) == Path(sys.executable), "管理用 Python が不一致")
+    else:
         python = Path(python)
+        verify_home(python.parent.parent, base)
         # Like CPython's EnvBuilder (bpo-45337), launch the real path on
         # Windows. Bind both views to the same private venv before execution.
         ids = python_child.venv_ids(python)
@@ -201,6 +254,9 @@ def _launch(python, operation, args, cwd, env, entry, checkpoint, folder, *, bef
                     raise Failure(GUARD_ERROR) from None
                 entry["phase"] = "running"
                 yield child
+                if operation == "venv" and child.returncode == 0:
+                    entry["phase"] = "verify_home"
+                    verify_home(Path(args[0]), base)
         finally:
             entry["launcher_stopped"] = entry.get("stopped")
             if jobs and "pid" in entry:
