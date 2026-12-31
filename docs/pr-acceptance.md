@@ -174,7 +174,7 @@ try {
 
 1. 準備中も本人、レビュー ID、`prepare`、版、PR 全差分、保護先、コピーの実体・内容を再照合します。TEMP、ホーム、npm キャッシュ、ブラウザ保存先を実行別に分けます。親の DB 設定、認証情報、Python・Node・Playwright の上書き値を渡しません。pip 設定とキャッシュは無効、npm の利用者・全体設定は専用の空ファイルです。コピー内の `.npmrc`、`pip.ini`、`npm-shrinkwrap.json` などは拒否します。
 2. 既存 venv を管理用に使い、隔離前に確定した基盤 Python からコピー内の `backend\.venv` を新規作成します。専用 venv の起動時には、[実行ファイルと設定の同一性](#実-python-の起動診断)を確認します。Windows では起動時の Job に加え、**実際の Python ごとに管理側が別の専用 Job を作ります**。管理側の小さなプログラムが site 初期化前に自分自身を登録し、管理側は PID、作成時刻と `IsProcessInJob` を照合します。各実体の起動を台帳に記録し、実行許可（`.go`）を渡す直前にも保護対象・本人・承認履歴を確認します。撤回や変更を検出した場合は許可せず、今回起動したプロセスを停止します。ランチャーの Job を継承しなかった場合も実体用の Job 所属が必須です。対象 venv の絶対パスで実 Python → 子 → 孫の順に動かし、孫のループバック待受の所有者と全実体の終了も確認します。失敗時は対象依存を入れません。
-3. 同梱 wheel から専用 venv にだけ pip を導入します。PyPI で `backend/requirements.txt` の下限以上、推移依存を含む通常の数値版の wheel に絞って事前解決します。取得元と SHA-256 を確認した一覧を使い、再解決をせずに導入します。導入報告・実体・`pip check` を照合します。
+3. 実 Python の子孫試験が終わったら、同梱 pip の導入前に head・tree・base、PR 全差分、承認、保護先とコピーを再照合します。試験中の head または base の更新を検知すると、停止確認後に「同梱 pip」で保留（終了2）となり、pip は未導入、後続工程は未実施です。停止未確認時は終了6が優先されます。照合に成功した場合だけ同梱 wheel から専用 venv に pip を導入します。PyPI で `backend/requirements.txt` の下限以上、推移依存を含む通常の数値版の wheel に絞って事前解決します。取得元と SHA-256 を確認した一覧を使い、再解決をせずに導入します。導入報告・実体・`pip check` を照合します。
 4. コピーの `frontend` で `npm.cmd ci --ignore-scripts --no-audit --no-fund` を実行します。lock、対象 OS・CPU、導入一覧と各パッケージを照合します。ローカルの Playwright 1.61.0 の CLI で `install chromium` を実行します。暗黙の CLI 取得・既設ブラウザへの切替はありません。ブラウザ定義、revision 1228 の Chromium 本体と Headless Shell の完了印・実行形式・版（両方 149.0.7827.55）を導入直後と最終照合で確認します。Windows の本体はファイルの版情報、Headless Shell は専用 Job での `--version` の出力・終了コード・停止を確認します。版表示は起動経路の検査です。配布物全体の完全性や描画動作は保証しません。アプリも E2E も起動しません。
 5. 最後に承認・版・追跡差分と生成先を再検査します。準備開始時の空きは依存用に暫定 **3 GiB 以上**、依存の通信は各600秒、その他の依存コマンドは原則90秒、停止確認は5秒単位です。通常操作では複数回の GitHub API 再照会もあるため、利用制限時には時間を置きます。
 
@@ -185,7 +185,7 @@ try {
 - 停止状態と記録の所属が確認できた AT2a・別 PR は、結果保存に失敗していても比較から外します。同じ PR の別版は台帳と結果、最初の有効な承認時の版を照合します。停止不明、対象を特定できない履歴、比較対象の破損・未確定、同じ版の配布物の入替えは保留します。
 - 保留時は表示された実行 ID の `runs` 配下の台帳・結果を保全します。停止確認後、同じ ID の確定済みの控えと照合し、破損した記録は控えから一式復旧します。停止や復旧元を確認できなければ再実行せず管理側に相談します。初回扱いにするための削除や書換えは行いません。
 
-**GitHub API の利用制限**　変更ファイル100件以内の固定応答で、依存準備1回につき45要求でした。認証なしでの再試行は制限にかかり得ます。AT2d までに、同一実行・同一 head SHA のコミットから取得した tree の再利用を検討します。PR の状態・両先端・全変更・本人・承認履歴の再照合を維持し、更新や取得不能で停止することを試験します。今回の照会回数は変更していません。
+**GitHub API の利用制限**　変更ファイル11件（1ページ）で版が変わらない固定応答では、同梱 pip 前の再照合により依存準備1回の要求数が45から49に増えました。認証なしでの再試行は制限にかかり得ます。AT2d までに、同一実行・同一 head SHA のコミットから取得した tree の再利用を検討します。PR の状態・両先端・全変更・本人・承認履歴の再照合を維持し、更新や取得不能で停止することを試験します。
 
 ### 結果と手動整理
 
@@ -197,104 +197,121 @@ try {
 
 ## Windows 11 受入手順
 
-**第1段階は先行試験1件だけです。** 一般権限の **Windows PowerShell 5.1** を、前回と同じ信頼済みプロジェクトのルートで開きます。Microsoft Store 版を基盤とする既存の `backend\.venv`（Python 3.12.10）、Git for Windows、本人用ローカル NTFS の TEMP、GitHub への HTTPS 通信を使います。PR の変更を確認し、下のブロックを `$probeOnly = $true` のまま一度実行してください。PR 番号と本文の最終 head を使います。既存設定の変更、実 PR の承認、管理者権限、実行ポリシー変更は不要です。
+**全件確認は同じ Windows PowerShell 5.1（一般権限）で、下の4ブロックを順番に貼り付けます。** 前回と同じ信頼済みプロジェクトのルートで開き、PR 番号と PR 本文の最終 head を使います。各ブロックが成功してから次へ進み、エラーが出たらその場で止めてください。別途スクリプトをダウンロードしたり、実行ポリシーを変更したりする必要はありません。
 
-確認用フォルダーは管理用 Python の `tempfile.mkdtemp()` で TEMP 内に新規作成します。PowerShell とのパス受渡しには文字化けを避けるため UTF-8 と Base64 を使います。Git 展開前に本人所有・継承遮断・アクセス規則を、展開後に `--check-materials` でフォルダーと固定資材3件の権限・SHA-256 を確認します。失敗時は権限を変更せず、そこで停止します。
+既存の管理用 `backend\.venv`（Store 版 Python 3.12.10）、Git for Windows、Node.js 24 系と npm、本人用の固定 NTFS ドライブの TEMP に空き4 GiB 以上が必要です。GitHub と公式配布先（PyPI、files.pythonhosted.org、registry.npmjs.org、cdn.playwright.dev と転送先）への HTTPS 通信を使います。練習は使い捨て Git、固定応答、練習用承認、ダミー DB で行います。通常設定の変更や実 PR の承認は不要です。
 
-専用 venv を新規作成し、生成元・実体・パッケージ領域の照合、実 Python の起動元・子・孫の Job 所属、待受と停止を確認します。pip 導入、依存の取得、残りの試験、練習は行いません。失敗・スキップ時は停止します。停止未確認のまま再実行しないでください。
+**1. 実行環境と対象版**
 
-**第2段階は先行成功後だけ**です。全件確認の際は同じブロックの `$probeOnly` を `$false` にします。新しい確認先で先行1件と残り173件を各1回、続いて AT2a 隔離練習、AT2b 依存実取得練習を行います。Node 24 系と同梱 npm、TEMP に空き4 GiB 以上、PyPI・files.pythonhosted.org・registry.npmjs.org・cdn.playwright.dev と公式の転送先への HTTPS 通信が必要です。練習は試験プロセス内だけで `LOCALAPPDATA` を切り替え、使い捨て Git、固定応答、練習用承認、ダミー DB を使います。
+```powershell
+$at97 = @{ Step = 0 }
+& {
+    $ErrorActionPreference = 'Stop'
+    if ($PSVersionTable.PSVersion.ToString(2) -ne '5.1') { throw 'Windows PowerShell 5.1 が必要です' }
+    $at97.Ref = 'refs/pull/' + (Read-Host 'PR 番号') + '/head'
+    $at97.Sha = Read-Host 'PR 本文の最終 head（40桁）'
+    if ($at97.Ref -notmatch '^refs/pull/[1-9][0-9]*/head$' -or $at97.Sha -cnotmatch '^[0-9a-f]{40}$') { throw '番号・SHA 不正' }
+    $at97.Env = Get-ChildItem Env: | Sort-Object Name
+    $at97.Here = (Get-Location).Path
+    $at97.Py = (Get-Item -LiteralPath '.\backend\.venv\Scripts\python.exe').FullName
+    & ($at97.Py) -I -S -B -c "import sys; print(sys.version); sys.exit(sys.version_info[:3] != (3,12,10))"
+    if ($LASTEXITCODE) { throw 'Python 3.12.10 が必要です' }
+    $node = node.exe --version
+    if ($LASTEXITCODE -or $node -notmatch '^v24\.') { throw 'Node.js 24 系が必要です' }
+    Get-Command -Name @('git.exe','npm.cmd') -CommandType Application | Out-Null
+    $at97.Step = 1
+    "1 OK  $node"
+}
+```
+
+**2. 新規フォルダーの作成と ACL 確認**
 
 ```powershell
 & {
     $ErrorActionPreference = 'Stop'
-    if ($PSVersionTable.PSVersion.ToString(2) -ne '5.1') { throw 'Windows PowerShell 5.1 を使用してください' }
-    $probeOnly = $true
-    $number = Read-Host 'AT2b の PR 番号'
-    $expected = Read-Host 'PR 本文の最終 head（40桁）'
-    if ($number -notmatch '^[1-9][0-9]*$' -or $expected -cnotmatch '^[0-9a-f]{40}$') { throw '番号・SHA 不正' }
-    $python = (Get-Item -LiteralPath '.\backend\.venv\Scripts\python.exe').FullName
-    & $python -I -S -B -c "import sys; print(sys.version); sys.exit(sys.version_info[:3] != (3,12,10))"
-    if ($LASTEXITCODE) { throw '前回の Python 3.12.10 を確認してください' }
+    if ($at97.Step -ne 1) { throw '手順1を確認してください' }
     $drive = [IO.DriveInfo]::new([IO.Path]::GetPathRoot($env:TEMP))
-    if ($drive.DriveFormat -ne 'NTFS' -or $drive.DriveType -ne 'Fixed') {
-        throw '本人用ローカル NTFS の TEMP が必要です'
-    }
-    if (!$probeOnly) {
-        $node = node.exe --version
-        if ($LASTEXITCODE -or $node -notmatch '^v24\.') { throw 'Node.js 24 系を確認してください' }
-        Get-Command npm.cmd -CommandType Application | Out-Null
-        if ($drive.AvailableFreeSpace -lt 4294967296) { throw 'TEMP に空き 4 GiB 以上が必要です' }
-    }
-    $before = Get-ChildItem Env: | Sort-Object Name
-    $here = (Get-Location).Path
-    $repo = 'https://github.com/fujihara-masaki/shogi-learning-202606.git'
-    $ref = "refs/pull/$number/head"
-    $create = @'
+    if ($drive.DriveFormat -ne 'NTFS' -or $drive.DriveType -ne 'Fixed' -or
+        $drive.AvailableFreeSpace -lt 4294967296) { throw 'TEMP の種類・空き容量を確認してください' }
+    $code = @'
 import base64, pathlib, sys, tempfile
 folder = pathlib.Path(tempfile.mkdtemp(prefix='AT2b-', dir=sys.argv[1])).resolve(strict=True)
 print(base64.b64encode(str(folder).encode('utf-8')).decode('ascii'))
 '@
-    $encoded = & $python -I -S -B -c $create $env:TEMP
-    if ($LASTEXITCODE -or !$encoded) { throw '専用フォルダーを作成できません' }
-    $tool = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($encoded))
-    "確認用フォルダー（ローカル限定）  $tool"
-    $acl = Get-Acl -LiteralPath $tool
-    $me = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+    $s = & ($at97.Py) -I -S -B -c $code $env:TEMP
+    if ($LASTEXITCODE -or !$s) { throw '専用フォルダー作成失敗' }
+    $d = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($s))
+    $acl = Get-Acl -LiteralPath $d
     $sid = [Security.Principal.SecurityIdentifier]
-    if (!$acl.AreAccessRulesProtected -or $acl.GetOwner($sid).Value -ne $me -or
-        ((Get-Item -LiteralPath $tool).Attributes -band [IO.FileAttributes]::ReparsePoint)) {
-        throw '専用フォルダーの所有・継承保護・実体を確認できません'
+    $me = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+    if (!$acl.AreAccessRulesProtected -or $acl.GetOwner($sid).Value -ne $me) { throw '継承・所有者不一致' }
+    if ((Get-Item -LiteralPath $d).Attributes -band [IO.FileAttributes]::ReparsePoint) { throw '再解析ポイント' }
+    foreach ($r in $acl.GetAccessRules($true,$true,$sid)) {
+        if ($r.IdentityReference.Value -notin @($me,'S-1-5-18','S-1-5-32-544','S-1-3-4')) { throw '想定外の ACL' }
     }
-    foreach ($rule in $acl.GetAccessRules($true, $true, $sid)) {
-        if ($rule.IdentityReference.Value -notin @($me, 'S-1-5-18', 'S-1-5-32-544', 'S-1-3-4')) {
-            throw '専用フォルダーに想定外のアクセス規則があります'
-        }
-    }
-    git.exe -C $tool init -q '--template='
-    if ($LASTEXITCODE) { throw '確認用 Git 作成失敗' }
-    git.exe -C $tool fetch '--depth=1' '--no-tags' '--no-recurse-submodules' $repo $ref
-    if ($LASTEXITCODE) { throw '取得失敗' }
-    $revision = git.exe -C $tool rev-parse --verify FETCH_HEAD
-    if ($LASTEXITCODE -or $revision -cne $expected) { throw '最終 head 不一致' }
-    $remote = git.exe ls-remote --exit-code $repo $ref
-    if ($LASTEXITCODE -or ($remote -split '\s+')[0] -cne $revision) { throw 'PR 更新を検出' }
-    $revision
-    git.exe -C $tool -c 'core.autocrlf=false' checkout $revision '--' 'scripts' 'tests/acceptance' 'backend/requirements.txt' 'frontend/package.json' 'frontend/package-lock.json'
-    if ($LASTEXITCODE) { throw '確認用ファイル展開失敗' }
-    Push-Location -LiteralPath $tool
-    try {
-        & $python -I -S -B .\tests\acceptance\dependencies_demo.py --check-materials
-        if ($LASTEXITCODE) { throw '固定資材の権限・内容を確認できません' }
-        if ($probeOnly) {
-            & $python -I -S -B .\tests\acceptance\windows_suite.py --probe-only
-            if ($LASTEXITCODE) { throw '実 Python の先行確認未完了' }
-            "先行確認のみ完了  $revision  残りの専用テスト・練習は未実施"
-            return
-        }
-        & $python -I -S -B .\tests\acceptance\windows_suite.py --expected 174
-        if ($LASTEXITCODE) { throw '専用テストの失敗・スキップ・件数不一致。練習中止' }
-        & $python -I -S -B .\tests\acceptance\prepare_demo.py
-        if ($LASTEXITCODE) { throw '初期検査の練習未完了' }
-        & $python -I -S -B .\tests\acceptance\dependencies_demo.py
-        if ($LASTEXITCODE) { throw '依存の実取得未完了' }
-    } finally {
-        Pop-Location
-        if (Compare-Object $before (Get-ChildItem Env: | Sort-Object Name) -Property @('Name','Value')) { throw '環境に差分あり' }
-        if ((Get-Location).Path -ne $here) { throw '現在位置が変化' }
-    }
-    "必須確認完了  $revision  環境・現在位置不変  終了0"
+    $at97.Dir = $d
+    $at97.Step = 2
+    "2 OK  確認先（ローカル限定） $d"
 }
 ```
 
-**先行試験の合格条件**
+**3. PR の取得と head・固定資材の照合**
 
-- head と固定資材3件が一致。`専用 venv  home=基盤 Python 一致` と `AT2B site prefix=1 packages=1 pip=absent` を表示。実 Python 3実体の `in_job=True`、作成時刻一致、`stopped=True`、孫の `released=True` を確認して `Ran 1 test`、`OK`、`先行確認のみ完了` で終了。先行成功だけでは全件合格になりません。
-- 失敗したら `AT2B base`、`AT2B path`、`AT2B site`、失敗段階と停止判定のうち表示された項目を確認します。パスやログ原文は共有しないでください。
+```powershell
+& {
+    $ErrorActionPreference = 'Stop'
+    if ($at97.Step -ne 2) { throw '手順2を確認してください' }
+    $d = $at97.Dir
+    $repo = 'https://github.com/fujihara-masaki/shogi-learning-202606.git'
+    git.exe -C $d init -q '--template='
+    if ($LASTEXITCODE) { throw 'Git 初期化失敗' }
+    git.exe -C $d fetch '--depth=1' '--no-tags' '--no-recurse-submodules' $repo $at97.Ref
+    if ($LASTEXITCODE) { throw 'PR 取得失敗' }
+    $rev = git.exe -C $d rev-parse --verify FETCH_HEAD
+    if ($LASTEXITCODE -or $rev -cne $at97.Sha) { throw '最終 head 不一致' }
+    $tip = git.exe ls-remote --exit-code $repo $at97.Ref
+    if ($LASTEXITCODE -or ($tip -split '\s+')[0] -cne $rev) { throw 'PR 更新を検出' }
+    $files = 'scripts','tests/acceptance','backend/requirements.txt','frontend/package.json','frontend/package-lock.json'
+    git.exe -C $d -c 'core.autocrlf=false' checkout $rev '--' @files
+    if ($LASTEXITCODE) { throw '展開失敗' }
+    & ($at97.Py) -I -S -B (Join-Path $d 'tests\acceptance\dependencies_demo.py') --check-materials
+    if ($LASTEXITCODE) { throw '固定資材の ACL・SHA-256 不一致' }
+    $at97.Step = 3
+    "3 OK  $rev"
+}
+```
+
+**4. 専用テストと両練習**
+
+```powershell
+& {
+    $ErrorActionPreference = 'Stop'
+    if ($at97.Step -ne 3) { throw '手順3を確認してください' }
+    $at97.Step = 0
+    $py = $at97.Py
+    Push-Location -LiteralPath $at97.Dir
+    try {
+        & $py -I -S -B .\tests\acceptance\windows_suite.py --expected 178
+        if ($LASTEXITCODE) { throw '専用テスト失敗・スキップ・件数不一致' }
+        & $py -I -S -B .\tests\acceptance\prepare_demo.py
+        if ($LASTEXITCODE) { throw 'AT2a 隔離練習未完了' }
+        & $py -I -S -B .\tests\acceptance\dependencies_demo.py
+        if ($LASTEXITCODE) { throw 'AT2b 依存実取得練習未完了' }
+    } finally {
+        Pop-Location
+        $after = Get-ChildItem Env: | Sort-Object Name
+        if (Compare-Object $at97.Env $after -Property @('Name','Value')) { throw '環境変数に差分あり' }
+        if ((Get-Location).Path -ne $at97.Here) { throw '現在位置が変化' }
+    }
+    "必須確認完了  $($at97.Sha)  環境・現在位置不変  終了0"
+}
+```
+
+先行1件は全178件に含みます。新しい head では専用 venv の生成、`home`、パッケージ領域と実 Python の所属・停止を最初に確認します。失敗・スキップなら診断を表示し、残りの試験と練習を中止します。成功時だけ残り177件、AT2a、AT2b の順に進みます。head・base 更新は試験用の応答で自動再現するため、本人が PR を更新する操作は不要です。
 
 **全件確認の合格条件**
 
-- 最終 head 一致、先行1件と残り173件がともに `OK` で「専用テスト 174 件成功（先行1件を含む）」、失敗・スキップ0。両入口、NTFS、実 Python の通常終了・中断・時間切れ、起動確認中の撤回・本人変更・保護先変更、無関係な待受・再占有した新所有者の保護を含みます。実行ポリシーで制限された項目は未確認です。
+- 最終 head 一致、先行1件と残り177件がともに `OK` で「専用テスト 178 件成功（先行1件を含む）」、失敗・スキップ0。両入口、NTFS、実 Python の通常終了・中断・時間切れ、起動確認中の撤回・本人変更・保護先変更、無関係な待受・再占有した新所有者の保護を含みます。実行ポリシーで制限された項目は未確認です。
 - 既存のオフライン練習は独立コピー2件、同じレビュー ID、追加承認0回、元の PowerShell 待受 `in_job=True`、別 PID の新所有者 `in_job=False`、保護対象不変です。
 - 実取得の練習は Python 3実体の「専用 Job 所属・停止確認済み」、実測版に Chromium と Headless Shell がともに `149.0.7827.55`、**依存準備完了・対象アプリの試験未実施・受入未判定**、記録確定、比較元なし、追加承認0回、保護対象・環境・現在位置不変、終了0。再準備・依存差と異常系は専用テストで自動確認します。
 - 失敗時は練習先の `ShogiAT\runs\<実行ID>` と `work` を保全します。`logs` はローカル限定です。実 Python の所属や終了を確認できない場合は `children[].interpreters` の PID・作成時刻・所属・停止と待受を確認し、停止不明なら再実行も整理も保留します。安全な起動経路を実証できなければ、Python 起動・停止対応を独立した修正に分け、実導入は保留します。戻す際は従来の照会と手動準備に戻ります。共有するのは SHA、版、件数、工程、終了コード、個人情報を除いた理由だけです。

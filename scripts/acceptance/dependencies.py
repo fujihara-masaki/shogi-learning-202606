@@ -188,6 +188,7 @@ class Install:
         return {"Python": version, "pip": installed.pop("pip")}, installed
 
     def seed(self):
+        self.gate()
         self.command("seed")
         tools, packages = self.versions()
         require(tools["Python"] == sys.version.split()[0] and not packages,

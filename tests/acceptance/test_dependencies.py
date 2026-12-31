@@ -21,7 +21,7 @@ import resolution as res
 import reviews
 import storage
 from copy_check import Failure
-from test_inquiry import SECRET
+from test_inquiry import SECRET, comparison
 
 
 def write(path, obj):
@@ -331,6 +331,27 @@ class Offline(unittest.TestCase):
         self.assertEqual(retry["stop"], "停止未完了")
         self.assertIn(data["id"], retry["reason"])
 
+    def test_full_diff_changed_during_probe_blocks_seed(self):
+        def change(install, command, args):
+            if command == "probe":
+                self.case.files[-1]["filename"] = "different.txt"
+
+        self.hook = change
+        data = self.run_prepare(2)
+        self.assertEqual(data["stage"], "同梱 pip")
+        self.assertNotIn("seed", self.calls)
+
+    def test_tracked_copy_changed_during_probe_blocks_seed(self):
+        def change(install, command, args):
+            if command == "probe":
+                (install.repo / "tracked").write_bytes(b"changed during probe")
+
+        self.hook = change
+        data = self.run_prepare(3)
+        self.assertEqual(data["stage"], "同梱 pip")
+        self.assertIn("追跡差分", data["reason"])
+        self.assertNotIn("seed", self.calls)
+
     def test_update_after_resolution(self):
         def change(install, command, args):
             if command == "pip":
@@ -449,7 +470,7 @@ class Policy(unittest.TestCase):
 
 
 class ReleaseChecks(unittest.TestCase):
-    """Real interpreters, with local approval changes after the ready checkpoint."""
+    """Change the PR or local approval state while real interpreters are running."""
 
     def setUp(self):
         self.case = test_prepare.Preparation()
@@ -484,6 +505,57 @@ class ReleaseChecks(unittest.TestCase):
         folder = work / "dependencies" / str(len(data["children"]) - 1)
         self.assertFalse((folder / f"{role}.go").exists())
         self.assertFalse(list((work / "repo" / deps.VENV).rglob("pip-*.dist-info")))
+
+    def changed_during_probe(self, ref):
+        original = python_process.probe
+        old = self.case.pr[ref]["sha"]
+        new = "1" * 40
+
+        def get(path):
+            if path == f"/compare/{old}...{new}":
+                return comparison(old, new, []), ""
+            return self.case.get(path)
+
+        def ready(grandchild):
+            # The real grandchild is listening. Only the PR response changes.
+            self.assertEqual(grandchild["role"], 2)
+            self.case.pr[ref]["sha"] = new
+
+        def probe(*args, **kwargs):
+            original(*args, ready=ready, **kwargs)
+
+        before = self.case.review.read_bytes()
+        with patch.object(prepare.github, "get", side_effect=get), patch.object(python_process, "probe", probe):
+            data = self.case.run_prepare(2)
+        self.assertEqual(self.case.review.read_bytes(), before)
+        self.assertEqual(data["stop"], "終了確認済み")
+        self.assertEqual(data["decision"], "保留")
+        self.assertEqual(data["stages"]["実 Python 子孫"]["state"], "完了")
+        self.assertNotIn("seed", [c["command"] for c in data["children"]])
+        venv = self.case.root / data["work"] / "repo" / deps.VENV
+        self.assertTrue((venv / "pyvenv.cfg").is_file())
+        self.assertFalse(list(venv.rglob("pip-*.dist-info")))
+        self.assertFalse(list(venv.rglob("site-packages/pip")))
+        self.assertEqual(data["stage"], "同梱 pip")
+        self.assertEqual(data["stages"]["同梱 pip"]["exit_code"], 2)
+        for stage in (*deps.STAGES[4:], "最終照合"):
+            self.assertEqual(data["stages"][stage]["state"], "未実施")
+        check, = [o for o in data["observations"] if o["stage"] == "同梱 pip"]
+        self.assertTrue(check["query_ok"])
+        self.assertEqual(check["snapshot"][ref], new)
+        self.assertTrue(all(c["stopped"] for c in data["children"] if "pid" in c))
+        entry, = [c for c in data["children"] if c["command"] == "probe"]
+        self.assertEqual(len(entry["interpreters"]), 3)
+        if os.name == "nt":
+            self.assertTrue(entry["launcher_stopped"] and entry["runtime_jobs_empty"])
+            self.assertTrue(all(i["in_job"] and i["stopped"] for i in entry["interpreters"]))
+            self.assertTrue(entry["interpreters"][-1]["released"])
+
+    def test_head_changed_during_probe_blocks_seed(self):
+        self.changed_during_probe("head")
+
+    def test_base_changed_during_probe_blocks_seed(self):
+        self.changed_during_probe("base")
 
     def test_revoked_as_seed_becomes_ready(self):
         def revoke():
