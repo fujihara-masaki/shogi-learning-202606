@@ -24,13 +24,14 @@ STATUS = {"added": "追加", "removed": "削除", "renamed": "改名", "copied":
 
 def parse(args):
     args = list(args)
-    modes = [arg for arg in args if arg in ("-PlanOnly", "-Manual", "-PrepareOnly", "-ReviewAndRun", "-RevokeReview")]
+    modes = [arg for arg in args if arg in ("-PlanOnly", "-Manual", "-PrepareOnly",
+                                            "-PrepareDependencies", "-ReviewAndRun", "-RevokeReview")]
     if len(modes) > 1:
         raise ValueError("動作オプションの併用・重複はできません")
     if modes:
         option = modes[0]
         if option == "-Manual":
-            raise ValueError(f"{option} は AT2a では未実装")
+            raise ValueError(f"{option} は AT2b では未実装")
         if args[0] != option and args[-1] != option:
             raise ValueError("オプション位置不正")
         args.remove(option)
@@ -373,14 +374,15 @@ def main(args):
     try:
         pr, option = parse(args)
     except ValueError as exc:
-        print(f"{MODE}  {exc}。-PR 正の十進整数 [-PlanOnly | -ReviewAndRun | -RevokeReview | -PrepareOnly] を指定してください。")
+        print(f"{MODE}  {exc}。-PR 正の十進整数 [-PlanOnly | -ReviewAndRun | -RevokeReview | "
+              "-PrepareOnly | -PrepareDependencies] を指定してください。")
         return 2
 
     local = Path(os.environ.get("LOCALAPPDATA", ""))
     root = local / "ShogiAT"
-    if option == "-PrepareOnly":
+    if option in ("-PrepareOnly", "-PrepareDependencies"):
         from prepare import prepare
-        return prepare(root, pr)
+        return prepare(root, pr, dependencies=option == "-PrepareDependencies")
     try:
         usable = local.is_absolute() and not root.is_symlink() and not root.is_junction()
     except OSError:

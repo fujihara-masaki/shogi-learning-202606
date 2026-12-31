@@ -1,4 +1,4 @@
-"""Small allowlisted child environment and bounded lifetime for AT2a commands."""
+"""Small allowlisted child environment and bounded lifetime for preparation commands."""
 import os
 import signal
 import subprocess
@@ -92,7 +92,7 @@ def stop(child, job):
 
 
 @contextmanager
-def managed(argv, cwd, env, entry, checkpoint):
+def managed(argv, cwd, env, entry, checkpoint, *, output=subprocess.PIPE, errors=subprocess.DEVNULL):
     """Record the child before resuming it on Windows. Always verify shutdown."""
     job = child = None
     started = time.monotonic()
@@ -102,8 +102,8 @@ def managed(argv, cwd, env, entry, checkpoint):
                 import windows_job
                 job = windows_job.Job()
             child = subprocess.Popen(
-                argv, cwd=cwd, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                stderr=subprocess.DEVNULL, start_new_session=not job,
+                argv, cwd=cwd, env=env, stdin=subprocess.PIPE, stdout=output,
+                stderr=errors, start_new_session=not job,
                 creationflags=0x00000004 if job else 0)  # CREATE_SUSPENDED
             entry.update(pid=child.pid, parent=os.getpid(), started=reviews.utc_now(),
                          stopped=False)
@@ -126,7 +126,8 @@ def managed(argv, cwd, env, entry, checkpoint):
                 if child:
                     entry.update(finished=reviews.utc_now(), exit_code=child.returncode,
                                  seconds=round(time.monotonic() - started, 3))
-                    child.stdout.close()
+                    if child.stdout:
+                        child.stdout.close()
                     child.stdin.close()
                 if job:
                     job.close()

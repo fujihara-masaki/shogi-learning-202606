@@ -1,4 +1,4 @@
-"""AT2a: prepare only. Never issue a review or execute the checked-out application."""
+"""AT2a/AT2b: prepare only. Never issue a review or execute the checked-out application."""
 import json
 import os
 import secrets
@@ -8,6 +8,8 @@ from contextlib import contextmanager
 from datetime import UTC, datetime
 
 import github_read as github
+import dependencies as deps
+import resolution
 import inquiry
 import locations
 import reviews
@@ -29,7 +31,7 @@ def encode(data):
 
 def report(data):
     lines = [
-        f"#{data['pr']}  pr-head  準備のみ  実行ID {data['id']}  終了{data['exit_code']}",
+        f"#{data['pr']}  pr-head  {data['mode']}  実行ID {data['id']}  終了{data['exit_code']}",
         f"{data['decision']}  {UNTESTED}",
         f"承認 {data['approval']}  レビューID {data['review_id'] or 'なし'}  追加承認0回",
         f"停止 {data['stop']}  記録 {data['recording']}  所要 {data['elapsed_seconds']} 秒",
@@ -47,12 +49,40 @@ def report(data):
                          f"  head {s['head']}  base {s['base_ref']} {s['base']}  承認 {obs['approval']}")
     if data.get("work"):
         lines.append(f"コピー領域  {data['work']}  容量 {data['local'].get('bytes', '不明')} bytes")
+    if "dependencies" in data:
+        for stage, detail in data["stages"].items():
+            lines.append(f"{stage}  {detail['state']}  終了{detail.get('exit_code', '―')}  "
+                         f"{detail.get('seconds', '―')} 秒  ディスク使用増減 {detail.get('used_delta', '―')} bytes  "
+                         f"{detail.get('reason', '')}")
+        for child in data["children"]:
+            if "log" in child:
+                lines.append(f"  {child['command']}  終了{child.get('exit_code', '―')}  "
+                             f"{child.get('seconds', '―')} 秒  停止確認 {child.get('stopped', '―')}  "
+                             f"{child['log']}")
+            if "diagnostic" in child:
+                lines.append(child["diagnostic"])
+        tools = data["dependencies"].get("actual", {}).get("tools", {})
+        if tools:
+            lines.append("実測版  " + "  ".join(f"{key} {v}" for key, v in tools.items()))
+        diff = data["dependencies"].get("comparison")
+        if diff:
+            if diff["previous_id"]:
+                lines.append(f"比較元 {diff['previous_id']}  {diff['planned_status']}")
+            elif diff["status"] != diff["planned_status"]:
+                lines.append(diff["planned_status"])
+            lines.append(diff["status"])
+            if diff["changes"]:
+                lines.extend("実体差  " + change for change in diff["changes"])
+            else:
+                lines.extend("導入予定  " + change for change in diff["planned_changes"])
+        else:
+            lines.append("依存差 判定不能")
     lines.append(f"証拠  runs/{data['id']}/  自動削除なし")
     return "\n".join(lines)
 
 
 class Run:
-    def __init__(self, root, pr):
+    def __init__(self, root, pr, *, dependencies=False):
         self.start = time.monotonic()
         self.root = root
         self.pr = pr
@@ -67,6 +97,10 @@ class Run:
             "acceptance": "未判定", "approval": "判定不能", "review_id": None,
             "stop": "起動なし", "children": [], "objects": {}, "local": {}, "observations": [],
         }
+        if dependencies:
+            self.data.update(mode=resolution.MODE, started_ns=time.time_ns(), dependencies={})
+            self.data["stages"] = {name: {"state": "未実施"} for name in
+                                   (*STAGES[:-1], *deps.STAGES, STAGES[-1])}
         self.history = []
         self.owner_key = None
         self.owner = None
@@ -116,6 +150,23 @@ class Run:
         except (OSError, ValueError):
             raise RecordingError from None
 
+    def pending_ids(self):
+        # Old .preparing directories carry no ID. Report candidates only,
+        # excluding retries that stopped at the same barrier.
+        ids = []
+        try:
+            for path in self.directory.parent.iterdir():
+                if path == self.directory or not resolution.RUN_ID.fullmatch(path.name):
+                    continue
+                storage.validate(path)
+                data = resolution.read(path / "ledger.json")
+                if data["id"] == path.name and (data["recording"] == "未確定" or
+                        (data["stop"] == "停止未完了" and data["stage"] != "台帳作成")):
+                    ids.append(path.name)
+        except (OSError, ValueError, KeyError, TypeError):
+            return "特定不能"
+        return "、".join(ids) or "特定不能"
+
     def reserve(self):
         try:
             self.runs_id = locations.reserve_runs(self.root)
@@ -127,7 +178,8 @@ class Run:
             try:
                 self.marker.mkdir(mode=0o700)
             except FileExistsError:
-                raise Failure("前回の準備の停止・記録が未確認", 6) from None
+                raise Failure(f"前回の準備の停止・記録が未確認。実行ID候補 {self.pending_ids()}。"
+                              f"{resolution.RECOVER}", 6) from None
             storage.validate(self.marker)
             self.marker_id = locations.identity(self.marker)
         except (OSError, ValueError, RuntimeError):
@@ -140,13 +192,30 @@ class Run:
         detail = self.data["stages"][name]
         detail.update(started=reviews.utc_now(), state="進行中")
         try:
+            if "dependencies" in self.data:
+                detail["free_before"] = shutil.disk_usage(self.directory).free
             self.checkpoint()
             yield
-            detail["state"] = "完了"
+            detail.update(state="完了", exit_code=0)
+        except BaseException as exc:
+            detail["exit_code"] = (exc.code if isinstance(exc, Failure) else
+                                   5 if isinstance(exc, KeyboardInterrupt) else
+                                   7 if isinstance(exc, RecordingError) else
+                                   2 if isinstance(exc, reviews.Stale) else 3)
+            raise
         finally:
             if detail["state"] != "完了":
                 detail["state"] = "中止"
             detail.update(finished=reviews.utc_now(), seconds=round(time.monotonic() - started, 3))
+            if "free_before" in detail:
+                try:
+                    detail["free_after"] = shutil.disk_usage(self.directory).free
+                    detail["used_delta"] = detail["free_before"] - detail["free_after"]
+                except OSError:
+                    detail["used_delta"] = None
+                    if detail["state"] == "完了":
+                        detail.update(state="中止", exit_code=7)
+                        raise RecordingError from None
         self.checkpoint()
 
     def check_history(self):
@@ -204,9 +273,14 @@ class Run:
             copy.checkout(target)
         with self.stage(STAGES[5]):
             copy.verify(target)
+        installer = None
+        if "dependencies" in self.data:
+            installer = deps.Install(copy)
+            installer.execute()
         with self.stage(STAGES[6]):
             self.observe()
-            copy.verify(target)
+            if not installer:
+                copy.verify(target)
             # Close the window occupied by the local Git checks. The tree is
             # already bound to the immutable head checked in observe().
             try:
@@ -218,7 +292,10 @@ class Run:
             self.check_history()
             # The copy could have changed during the last request. End with
             # one local verification; later consumers must recheck before use.
-            copy.verify(target)
+            if installer:
+                installer.verify()
+            else:
+                copy.verify(target)
             self.check_history()
             self.data["latest"] = "最終照合時点で一致"
 
@@ -267,6 +344,9 @@ class Run:
                 data["free_final"] = shutil.disk_usage(self.directory).free
             except OSError:
                 code, reason = code or 7, reason or "空き容量確認失敗"
+        for detail in data["stages"].values():
+            if detail["state"] in ("中止", "未実施"):
+                detail["reason"] = reason
         return self.publish(code, reason)
 
     def publish(self, code, reason):
@@ -280,7 +360,15 @@ class Run:
                 6: "整理・再実行を保留。残存と台帳を照合し他のプロセスには触れない",
                 7: "権限・空き容量・台帳を確認。未確定の結果は使用しない",
             }[code]
-            data.update(exit_code=code, decision={0: COMPLETE, 2: "保留", 5: "中断"}.get(code, "準備失敗"),
+            complete = COMPLETE
+            if "dependencies" in data:
+                complete = resolution.FINISHED
+                resolution.finalize_comparison(data["dependencies"], code == 0)
+                if not code:
+                    next_step = "コピー・依存と証拠を保管。試験・受入判定は未実施"
+                elif code in (2, 3, 6):
+                    next_step += "。依存ファイル・配布元・容量・Python の Job 所属と停止を確認"
+            data.update(exit_code=code, decision={0: complete, 2: "保留", 5: "中断"}.get(code, "準備失敗"),
                         reason=reason or "承認・取得版・全差分・作業先が一致", next=next_step,
                         finished=reviews.utc_now(), elapsed_seconds=round(time.monotonic() - self.start, 3),
                         recording="未確定・保存失敗" if attempt or code == 7 else "確定")
@@ -301,13 +389,20 @@ class Run:
             except (OSError, ValueError, RecordingError):
                 code = 6 if code == 6 else 7
                 reason = reason or "台帳・結果保存失敗"
+        else:
+            # Both result writes may have failed. Preserve the stop evidence
+            # in the ledger if possible, without ever committing a success.
+            try:
+                self.checkpoint()
+            except RecordingError:
+                pass
         print(text)
         print(f"記録先  {self.directory}  (ledger.json / result.md / result.json)")
         return code
 
 
-def prepare(root, pr):
-    run = Run(root, pr)
+def prepare(root, pr, *, dependencies=False):
+    run = Run(root, pr, dependencies=dependencies)
     try:
         with locations.exclusive() as key:
             run.owner_key = key
