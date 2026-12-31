@@ -197,11 +197,14 @@ try {
 
 ## Windows 11 受入手順
 
-**全件確認は同じ Windows PowerShell 5.1（一般権限）で、下の4ブロックを順番に貼り付けます。** 前回と同じ信頼済みプロジェクトのルートで開き、PR 番号と PR 本文の最終 head を使います。各ブロックが成功してから次へ進み、エラーが出たらその場で止めてください。別途スクリプトをダウンロードしたり、実行ポリシーを変更したりする必要はありません。
+Windows 11 の一般権限で Windows PowerShell 5.1 を使います。信頼済みプロジェクトのルートで開き、PR 番号と PR 本文の最終 head を指定します。各回は同じウィンドウで番号順に貼り付け、各段階の `OK` を確認します。エラー・スキップ・件数不一致があればそこで停止します。PS1 の取得、実行ポリシーや通常設定の変更、実 PR の承認は不要です。
 
-既存の管理用 `backend\.venv`（Store 版 Python 3.12.10）、Git for Windows、Node.js 24 系と npm、本人用の固定 NTFS ドライブの TEMP に空き4 GiB 以上が必要です。GitHub と公式配布先（PyPI、files.pythonhosted.org、registry.npmjs.org、cdn.playwright.dev と転送先）への HTTPS 通信を使います。練習は使い捨て Git、固定応答、練習用承認、ダミー DB で行います。通常設定の変更や実 PR の承認は不要です。
+既存の管理用 `backend\.venv`（Store 版 Python 3.12.10、同梱 pip 25.0.1）、Git for Windows、Node.js 24 系と npm、固定 NTFS ドライブの TEMP に空き4 GiB 以上が必要です。既存の作業ツリーは切り替えません。
 
-**1. 実行環境と対象版**
+- **A** は新しいウィンドウで **1 → 2 → 2.5 → 3 → 4A**。GitHub からの対象版取得後に、実 Python の親・子・孫、次に同梱 pip を各1件実行します。外部依存の取得と練習は行いません。
+- **B** は A 合格後、別の新しいウィンドウで **1 → 2 → 2.5 → 3 → 4B**。新規フォルダーに同じ head を再取得します。先行2件を含む183件で、A の結果は加算しません。実取得には PyPI、files.pythonhosted.org、registry.npmjs.org、cdn.playwright.dev と転送先への HTTPS 通信が必要です。
+
+**1　実行環境と対象版**
 
 ```powershell
 $at97 = @{ Step = 0 }
@@ -209,13 +212,14 @@ $at97 = @{ Step = 0 }
     $ErrorActionPreference = 'Stop'
     if ($PSVersionTable.PSVersion.ToString(2) -ne '5.1') { throw 'Windows PowerShell 5.1 が必要です' }
     $at97.Ref = 'refs/pull/' + (Read-Host 'PR 番号') + '/head'
-    $at97.Sha = Read-Host 'PR 本文の最終 head（40桁）'
+    $at97.Sha = Read-Host '最終 head（40桁）'
     if ($at97.Ref -notmatch '^refs/pull/[1-9][0-9]*/head$' -or $at97.Sha -cnotmatch '^[0-9a-f]{40}$') { throw '番号・SHA 不正' }
     $at97.Env = Get-ChildItem Env: | Sort-Object Name
     $at97.Here = (Get-Location).Path
     $at97.Py = (Get-Item -LiteralPath '.\backend\.venv\Scripts\python.exe').FullName
-    & ($at97.Py) -I -S -B -c "import sys; print(sys.version); sys.exit(sys.version_info[:3] != (3,12,10))"
-    if ($LASTEXITCODE) { throw 'Python 3.12.10 が必要です' }
+    $check = "import sys,ensurepip; print(sys.version,ensurepip.version()); sys.exit(sys.version_info[:3] != (3,12,10) or ensurepip.version() != '25.0.1')"
+    & ($at97.Py) -I -S -B -c $check
+    if ($LASTEXITCODE) { throw 'Python 3.12.10・同梱 pip 25.0.1 を確認してください' }
     $node = node.exe --version
     if ($LASTEXITCODE -or $node -notmatch '^v24\.') { throw 'Node.js 24 系が必要です' }
     Get-Command -Name @('git.exe','npm.cmd') -CommandType Application | Out-Null
@@ -224,7 +228,7 @@ $at97 = @{ Step = 0 }
 }
 ```
 
-**2. 新規フォルダーの作成と ACL 確認**
+**2　専用フォルダーの作成と ACL 確認**
 
 ```powershell
 & {
@@ -255,12 +259,30 @@ print(base64.b64encode(str(folder).encode('utf-8')).decode('ascii'))
 }
 ```
 
-**3. PR の取得と head・固定資材の照合**
+**2.5　Git 初期化前の確認**
 
 ```powershell
 & {
     $ErrorActionPreference = 'Stop'
     if ($at97.Step -ne 2) { throw '手順2を確認してください' }
+    if (@(Get-ChildItem -LiteralPath $at97.Dir -Force).Count) { throw '確認先が空ではありません' }
+    $names = 'GIT_DIR','GIT_WORK_TREE','GIT_COMMON_DIR','GIT_INDEX_FILE',
+             'GIT_OBJECT_DIRECTORY','GIT_ALTERNATE_OBJECT_DIRECTORIES'
+    foreach ($name in $names) {
+        if ($null -ne [Environment]::GetEnvironmentVariable($name)) { throw "$name 設定あり。中止" }
+    }
+    $at97.Step = 25
+    '2.5 OK  空フォルダー・Git 環境変数6件を確認'
+}
+```
+
+**3　PR の取得と固定資材の照合**
+
+```powershell
+& {
+    $ErrorActionPreference = 'Stop'
+    if ($at97.Step -ne 25) { throw '手順2.5を確認してください' }
+    $at97.Step = 0
     $d = $at97.Dir
     $repo = 'https://github.com/fujihara-masaki/shogi-learning-202606.git'
     git.exe -C $d init -q '--template='
@@ -281,7 +303,7 @@ print(base64.b64encode(str(folder).encode('utf-8')).decode('ascii'))
 }
 ```
 
-**4. 専用テストと両練習**
+**4A　先行2件だけ実施して停止**
 
 ```powershell
 & {
@@ -291,7 +313,29 @@ print(base64.b64encode(str(folder).encode('utf-8')).decode('ascii'))
     $py = $at97.Py
     Push-Location -LiteralPath $at97.Dir
     try {
-        & $py -I -S -B .\tests\acceptance\windows_suite.py --expected 178
+        & $py -I -S -B .\tests\acceptance\windows_suite.py --preflight-only
+        if ($LASTEXITCODE) { throw '先行2件未完了。ここで停止' }
+    } finally {
+        Pop-Location
+        $after = Get-ChildItem Env: | Sort-Object Name
+        if (Compare-Object $at97.Env $after -Property @('Name','Value')) { throw '環境変数に差分あり' }
+        if ((Get-Location).Path -ne $at97.Here) { throw '現在位置が変化' }
+    }
+    "A 完了  先行2件のみ  $($at97.Sha)  環境・現在位置不変  終了0"
+}
+```
+
+**4B　全件合格後に AT2a と AT2b を実施**
+
+```powershell
+& {
+    $ErrorActionPreference = 'Stop'
+    if ($at97.Step -ne 3) { throw '手順3を確認してください' }
+    $at97.Step = 0
+    $py = $at97.Py
+    Push-Location -LiteralPath $at97.Dir
+    try {
+        & $py -I -S -B .\tests\acceptance\windows_suite.py --expected 183
         if ($LASTEXITCODE) { throw '専用テスト失敗・スキップ・件数不一致' }
         & $py -I -S -B .\tests\acceptance\prepare_demo.py
         if ($LASTEXITCODE) { throw 'AT2a 隔離練習未完了' }
@@ -303,18 +347,30 @@ print(base64.b64encode(str(folder).encode('utf-8')).decode('ascii'))
         if (Compare-Object $at97.Env $after -Property @('Name','Value')) { throw '環境変数に差分あり' }
         if ((Get-Location).Path -ne $at97.Here) { throw '現在位置が変化' }
     }
-    "必須確認完了  $($at97.Sha)  環境・現在位置不変  終了0"
+    "B 完了  183件・両練習  $($at97.Sha)  環境・現在位置不変  終了0"
 }
 ```
 
-先行1件は全178件に含みます。新しい head では専用 venv の生成、`home`、パッケージ領域と実 Python の所属・停止を最初に確認します。失敗・スキップなら診断を表示し、残りの試験と練習を中止します。成功時だけ残り177件、AT2a、AT2b の順に進みます。head・base 更新は試験用の応答で自動再現するため、本人が PR を更新する操作は不要です。
+**合格条件**
 
-**全件確認の合格条件**
+- A は `--preflight-only` で `test_dependencies.ActualPython.test_python_normal` と `test_dependencies.ActualPython.test_bundled_pip_only_in_new_venv` が順に各1回成功し、「先行試験 2 件成功」「A 完了」を表示します。1件目の失敗・スキップ時は2件目も中止します。既存の `--probe-only` は実 Python 1件のみです。
+- 先行2件では `home`、実体ごとの作成時刻・専用 Job 所属・停止、孫の待受解放を確認します。同梱 pip は導入前 `pip=absent`、導入後 `pip=local`、専用 venv 内1か所、初期配布物は pip 25.0.1 のみ、管理用 venv の既存ファイルは不変です。環境変数・現在位置不変、終了0が必要です。
+- B は先行2件と残り181件が各1回、重複・不足・失敗・エラー・スキップ0件で「専用テスト 183 件成功（先行2件を含む）」を表示します。割込み・時間切れ、撤回・本人変更・保護先変更、head・base・全差分・コピーの変更は自動確認します。異常系の試験で意図した終了2も、試験自体は `ok` が必要です。
+- AT2a は独立コピー2件、同じレビュー ID、追加承認0回、元の待受 `in_job=True`、新所有者 `in_job=False`、保護対象不変です。
+- AT2b は Python・npm 依存を実導入し、Chromium と Headless Shell の両方を実取得して `149.0.7827.55` と照合します。専用 Job 所属と停止確認済み、記録確定、初回・比較元なし、追加承認0回、保護対象不変、環境変数・現在位置不変、「B 完了」、終了0を確認します。練習は使い捨て Git、固定応答、練習用承認とダミー DB を使います。**依存準備完了まで。対象アプリの試験は未実施・受入未判定です。**
 
-- 最終 head 一致、先行1件と残り177件がともに `OK` で「専用テスト 178 件成功（先行1件を含む）」、失敗・スキップ0。両入口、NTFS、実 Python の通常終了・中断・時間切れ、起動確認中の撤回・本人変更・保護先変更、無関係な待受・再占有した新所有者の保護を含みます。実行ポリシーで制限された項目は未確認です。
-- 既存のオフライン練習は独立コピー2件、同じレビュー ID、追加承認0回、元の PowerShell 待受 `in_job=True`、別 PID の新所有者 `in_job=False`、保護対象不変です。
-- 実取得の練習は Python 3実体の「専用 Job 所属・停止確認済み」、実測版に Chromium と Headless Shell がともに `149.0.7827.55`、**依存準備完了・対象アプリの試験未実施・受入未判定**、記録確定、比較元なし、追加承認0回、保護対象・環境・現在位置不変、終了0。再準備・依存差と異常系は専用テストで自動確認します。
-- 失敗時は練習先の `ShogiAT\runs\<実行ID>` と `work` を保全します。`logs` はローカル限定です。実 Python の所属や終了を確認できない場合は `children[].interpreters` の PID・作成時刻・所属・停止と待受を確認し、停止不明なら再実行も整理も保留します。安全な起動経路を実証できなければ、Python 起動・停止対応を独立した修正に分け、実導入は保留します。戻す際は従来の照会と手動準備に戻ります。共有するのは SHA、版、件数、工程、終了コード、個人情報を除いた理由だけです。
+**失敗時のみ**
+
+- 画面の失敗箇所と手順2の確認先を保全します。実 Python の実行エラーは「標準エラー（ローカル限定）」に表示された `stderr.log` を確認します。各練習は開始時に表示された練習先の `ShogiAT\runs\<実行ID>` にある `result.md`、`result.json`、`ledger.json` と、該当する `logs`、`ShogiAT\work` を保全します。停止不明なら再実行・整理を保留します。
+- 下記でログや結果ファイルを1件ずつ読めます。共有するのは SHA、A/B、版、件数、失敗した試験・工程、終了コード、所属・停止・解放、個人情報を除いたエラー要旨だけです。パス、アカウント、環境変数、ログ原文はローカルに留めます。
+
+```powershell
+Get-Content -LiteralPath (Read-Host '読み取るファイルのフルパス（引用符なし）') -Encoding UTF8 -Tail 60
+```
+
+### 同梱 pip の実行方法
+
+[pip 25.0.1 のインストール処理](https://github.com/pypa/pip/blob/25.0.1/src/pip/_internal/commands/install.py#L410-L418)は自身を導入する際に [Windows の保護処理](https://github.com/pypa/pip/blob/25.0.1/src/pip/_internal/utils/misc.py#L571-L595)を呼びます。`argv[0]` が `pip` だと、ランチャーを書き換える起動と判定されます。[CPython 3.12.10 の ensurepip](https://github.com/python/cpython/blob/v3.12.10/Lib/ensurepip/__init__.py#L83-L89) と同様に `runpy.run_module("pip", run_name="__main__", alter_sys=True)` で実行します。管理対象の同じ Python 内で、実行中だけ `argv[0]` が `pip/__main__.py` のパスになり、`sys.modules["__main__"]` も一時的に置き換わります。保護処理は有効です。seed は同梱 wheel だけを `--no-index --no-deps` で専用 venv に入れます。通常の pip も同じ起動方法で、終了コードや例外は呼び出し側へ伝わります。
 
 ### 実 Python の起動診断
 

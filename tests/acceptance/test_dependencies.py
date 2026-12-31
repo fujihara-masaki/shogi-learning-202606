@@ -1,4 +1,6 @@
 """Real AT2a pipeline with fixed responses. No package registry or browser download here."""
+import ensurepip
+import hashlib
 import io
 import json
 import os
@@ -653,27 +655,68 @@ class ActualPython(unittest.TestCase):
     def test_python_normal(self):
         self.exercise("normal")
 
+    def venv_command(self, command, *args, expected=0):
+        entry = {}
+        folder = self.folder / (command if not expected else command + "-failure")
+        with python_process.managed(self.python, command, [self.python.parent.parent, *args],
+                                    self.folder, self.env, entry, lambda: None, folder,
+                                    before_release=lambda: None) as child:
+            output, _ = child.communicate(timeout=90)
+            self.assertEqual(child.returncode, expected)
+        self.assertTrue(entry["stopped"] and entry["launcher_stopped"], entry)
+        item, = entry["interpreters"]
+        if os.name == "nt":
+            self.assertTrue(item["in_job"] and item["stopped"] and entry["runtime_jobs_empty"])
+            self.assertEqual(item["observed_filetime"], item["created_filetime"])
+        log = folder / "stderr.log"
+        print("\n" + python_process.diagnosis(entry, command, log), flush=True)
+        return output, log.read_bytes(), item["pid"]
+
+    def manager_files(self):
+        root = Path(sys.executable).parent.parent
+        files = {}
+        if (root / "pyvenv.cfg").is_file():
+            for path in root.rglob("*"):
+                if path.is_file() and not path.is_symlink():
+                    with path.open("rb") as stream:
+                        files[path] = hashlib.file_digest(stream, "sha256").digest()
+        return files
+
     def test_bundled_pip_only_in_new_venv(self):
         # No registry. Use the same guarded seed and inventory as installation.
+        before = self.manager_files()
         target = self.python.parent.parent
         python_process.probe(self.python, self.folder, self.env, {}, lambda: None,
                              self.folder / "probe", before_release=lambda: None)
-        for command in ("seed", "versions"):
-            entry = {}
-            folder = self.folder / command
-            with python_process.managed(self.python, command, [target], self.folder, self.env,
-                                        entry, lambda: None, folder, before_release=lambda: None) as child:
-                output, _ = child.communicate(timeout=90)
-                self.assertEqual(child.returncode, 0)
-            self.assertTrue(entry["stopped"])
-            if os.name == "nt":
-                item, = entry["interpreters"]
-                self.assertTrue(item["in_job"] and item["stopped"] and entry["runtime_jobs_empty"])
-        self.assertIn(b"AT2B site prefix=1 packages=1 pip=local", (folder / "stderr.log").read_bytes())
+        _, seed, _ = self.venv_command("seed")
+        self.assertIn(b"AT2B site prefix=1 packages=1 pip=absent", seed)
+        output, inventory, _ = self.venv_command("versions")
+        self.assertIn(b"AT2B site prefix=1 packages=1 pip=local", inventory)
         version, installed = json.loads(output)
         self.assertEqual(version, sys.version.split()[0])
-        self.assertEqual([name for name, _ in installed], ["pip"])
-        self.assertEqual(len(list(target.rglob("site-packages/pip/__init__.py"))), 1)
+        wheel, = (Path(ensurepip.__file__).parent / "_bundled").glob("pip-*.whl")
+        bundled = wheel.name.split("-")[1]
+        self.assertEqual(installed, [["pip", bundled]])
+        module, = target.rglob("site-packages/pip/__init__.py")
+        self.assertTrue(module.resolve(strict=True).is_relative_to(target))
+        self.assertTrue(before == self.manager_files(), "管理用 venv のファイルが変化")
+        if before:
+            print(f"管理用 venv {len(before)} ファイルの SHA-256 不変", flush=True)
+        print(f"同梱 pip {bundled} 一致・専用 venv 内1か所・初期配布物は pip のみ", flush=True)
+        self.tmp.cleanup()
+
+    def test_real_wheel_windows_guard_and_normal_pip(self):
+        with patch.object(python_process, "CHILD", Path(__file__).with_name("pip_guard_probe.py").resolve()):
+            _, log, pid = self.venv_command("seed")
+        self.assertIn(f"guard pid={pid} modifying=True argv0=__main__.py wheel=True "
+                      "module=pip.__main__ temporary=True".encode(), log)
+        self.assertIn(b"exit=0 restored=True argv0=pip", log)
+        self.assertNotIn(b"unexpected network access", log)
+        # The installed pip uses the ordinary, unmodified managed entry.
+        self.venv_command("pip", "check")
+        _, errors, _ = self.venv_command("pip", "check", "--at2b-invalid-option", expected=2)
+        self.assertIn(b"no such option: --at2b-invalid-option", errors)
+        self.assertNotIn(b"ValueError", errors)
         self.tmp.cleanup()
 
     def test_python_interrupt(self):

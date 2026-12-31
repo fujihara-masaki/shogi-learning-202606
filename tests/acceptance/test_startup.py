@@ -215,37 +215,65 @@ class InterpreterTests(unittest.TestCase):
 
 
 class WindowsOrderTests(unittest.TestCase):
-    def exercise(self, outcome="ok", expected=2):
+    def exercise(self, *, expected=3, preflight=False, problem="probe", outcome="ok",
+                 order=("other", "seed", "probe")):
         import windows_suite
         from contextlib import redirect_stdout
 
         seen = []
 
-        def probe():
-            seen.append("probe")
-            if outcome == "skip":
-                raise unittest.SkipTest("unconfirmed")
-            if outcome == "fail":
-                raise AssertionError("failed")
+        def case(name):
+            def run():
+                seen.append(name)
+                if name == problem:
+                    if outcome == "skip":
+                        raise unittest.SkipTest("unconfirmed")
+                    if outcome == "fail":
+                        raise AssertionError("failed")
+                    if outcome == "error":
+                        raise RuntimeError("error")
 
-        first = unittest.FunctionTestCase(probe)
-        first.id = lambda: windows_suite.PROBE
-        other = unittest.FunctionTestCase(lambda: seen.append("other"))
-        suite = unittest.TestSuite([other, unittest.TestSuite([first])])
+            test = unittest.FunctionTestCase(run)
+            test.id = lambda: {"probe": windows_suite.PROBE, "seed": windows_suite.SEED}.get(name, name)
+            return test
+
+        suite = unittest.TestSuite([unittest.TestSuite(case(name) for name in order)])
         with redirect_stdout(io.StringIO()):
-            result = windows_suite.check(suite, expected, unittest.TextTestRunner(stream=io.StringIO()))
+            result = windows_suite.check(suite, expected, unittest.TextTestRunner(stream=io.StringIO()),
+                                         preflight_only=preflight)
         return result, seen
 
     def test_probe_first_once(self):
-        self.assertEqual(self.exercise(), (True, ["probe", "other"]))
+        self.assertEqual(self.exercise(), (True, ["probe", "seed", "other"]))
         self.assertEqual(self.exercise(expected=None), (True, ["probe"]))
 
+    def test_preflight_only_stops_after_two(self):
+        self.assertEqual(self.exercise(expected=None, preflight=True), (True, ["probe", "seed"]))
+
     def test_failed_or_skipped_probe_blocks_rest(self):
-        for outcome in ("fail", "skip"):
-            self.assertEqual(self.exercise(outcome), (False, ["probe"]))
+        for outcome in ("fail", "skip", "error"):
+            for expected in (None, 3):
+                self.assertEqual(self.exercise(outcome=outcome, expected=expected, preflight=expected is None),
+                                 (False, ["probe"]))
+
+    def test_seed_failure_or_skip_stops_full_suite_and_preflight(self):
+        for outcome in ("fail", "skip", "error"):
+            for expected in (None, 3):
+                self.assertEqual(self.exercise(problem="seed", outcome=outcome, expected=expected,
+                                               preflight=expected is None), (False, ["probe", "seed"]))
+
+    def test_failure_or_skip_in_remainder_fails_total(self):
+        for outcome in ("fail", "skip", "error"):
+            self.assertEqual(self.exercise(problem="other", outcome=outcome), (False, ["probe", "seed", "other"]))
 
     def test_wrong_count_stops(self):
-        self.assertEqual(self.exercise(expected=3), (False, []))
+        self.assertEqual(self.exercise(expected=4), (False, []))
+
+    def test_missing_or_duplicate_tests_rejected_before_launch(self):
+        for order in (("other", "probe", "more"), ("seed", "other", "more"),
+                      ("probe", "seed", "seed"), ("probe", "seed", "other", "other")):
+            self.assertEqual(self.exercise(order=order, expected=len(order)), (False, []))
+            self.assertEqual(self.exercise(order=order, expected=None, preflight=True), (False, []))
 
 
 class BaseTests(unittest.TestCase):

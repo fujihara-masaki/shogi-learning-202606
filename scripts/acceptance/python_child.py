@@ -236,7 +236,8 @@ def main(role):
 
 def run_pip(args):
     sys.argv = ["pip", "--isolated", "--disable-pip-version-check", "--no-input", "--no-cache-dir", *args]
-    runpy.run_module("pip", run_name="__main__")
+    # Match ensurepip: pip must see its module path, not a Windows pip launcher.
+    runpy.run_module("pip", run_name="__main__", alter_sys=True)
 
 
 def run():
