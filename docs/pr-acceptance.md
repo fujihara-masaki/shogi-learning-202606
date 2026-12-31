@@ -173,7 +173,7 @@ try {
 **許可の境界**　`isolated-1` は独立 clone、PyPI、npm registry、Playwright 配布元と導入処理を含みます。AT2b ではそのうち [管理側で照合する3ファイル](../scripts/acceptance/resolution.py) が #96 マージ時の SHA-256 と一致する場合だけ続行します。要件や lock が変わる PR は一度保留します。変更内容を管理側でもレビューし、取得元・処理・許可範囲を広げる場合は準備条件を改版して再承認します。信頼できない PR は承認しないでください。Job は同じアカウントで実行する任意コードの隔離機能を持ちません。
 
 1. 準備中も本人、レビュー ID、`prepare`、版、PR 全差分、保護先、コピーの実体・内容を再照合します。TEMP、ホーム、npm キャッシュ、ブラウザ保存先を実行別に分けます。親の DB 設定、認証情報、Python・Node・Playwright の上書き値を渡しません。pip 設定とキャッシュは無効、npm の利用者・全体設定は専用の空ファイルです。コピー内の `.npmrc`、`pip.ini`、`npm-shrinkwrap.json` などは拒否します。
-2. 管理用 Python で `backend\.venv` を新規作成します。Windows では起動時の Job に加え、**実際の Python ごとに管理側が別の専用 Job を作ります**。管理側の小さなプログラムが site 初期化前に自分自身を登録し、管理側は PID、作成時刻と `IsProcessInJob` を照合します。各実体の起動を台帳に記録し、実行許可（`.go`）を渡す直前にも保護対象・本人・承認履歴を確認します。撤回や変更を検出した場合は許可せず、今回起動したプロセスを停止します。ランチャーの Job を継承しなかった場合も実体用の Job 所属が必須です。対象 venv の絶対パスで実 Python → 子 → 孫の順に動かし、孫のループバック待受の所有者と全実体の終了も確認します。失敗時は対象依存を入れません。
+2. 管理用 Python でコピー内の `backend\.venv` を新規作成します。専用 venv の起動時には、[実行ファイルと設定の同一性](#実-python-の起動診断)を確認します。Windows では起動時の Job に加え、**実際の Python ごとに管理側が別の専用 Job を作ります**。管理側の小さなプログラムが site 初期化前に自分自身を登録し、管理側は PID、作成時刻と `IsProcessInJob` を照合します。各実体の起動を台帳に記録し、実行許可（`.go`）を渡す直前にも保護対象・本人・承認履歴を確認します。撤回や変更を検出した場合は許可せず、今回起動したプロセスを停止します。ランチャーの Job を継承しなかった場合も実体用の Job 所属が必須です。対象 venv の絶対パスで実 Python → 子 → 孫の順に動かし、孫のループバック待受の所有者と全実体の終了も確認します。失敗時は対象依存を入れません。
 3. 同梱 wheel から専用 venv にだけ pip を導入します。PyPI で `backend/requirements.txt` の下限以上、推移依存を含む通常の数値版の wheel に絞って事前解決します。取得元と SHA-256 を確認した一覧を使い、再解決をせずに導入します。導入報告・実体・`pip check` を照合します。
 4. コピーの `frontend` で `npm.cmd ci --ignore-scripts --no-audit --no-fund` を実行します。lock、対象 OS・CPU、導入一覧と各パッケージを照合します。ローカルの Playwright 1.61.0 の CLI で `install chromium` を実行します。暗黙の CLI 取得・既設ブラウザへの切替はありません。ブラウザ定義、revision 1228 の Chromium 本体と Headless Shell の完了印・実行形式・版（両方 149.0.7827.55）を導入直後と最終照合で確認します。Windows の本体はファイルの版情報、Headless Shell は専用 Job での `--version` の出力・終了コード・停止を確認します。版表示は起動経路の検査です。配布物全体の完全性や描画動作は保証しません。アプリも E2E も起動しません。
 5. 最後に承認・版・追跡差分と生成先を再検査します。準備開始時の空きは依存用に暫定 **3 GiB 以上**、依存の通信は各600秒、その他の依存コマンドは原則90秒、停止確認は5秒単位です。通常操作では複数回の GitHub API 再照会もあるため、利用制限時には時間を置きます。
@@ -203,10 +203,15 @@ PR の変更を確認し、次を一度実行します。PR 番号と本文の�
 
 確認用フォルダーは管理用 Python の `tempfile.mkdtemp()` で TEMP 内に新規作成します。PowerShell とのパス受渡しには文字化けを避けるため UTF-8 と Base64 を使います。Git 展開前に本人所有・継承遮断・アクセス規則を、展開後に `--check-materials` でフォルダーと固定資材3件の権限・SHA-256 を確認します。失敗時は権限を変更せず、そこで停止します。
 
+続いて **実 Python の正常起動・子・孫の1件を先行確認** します。失敗・スキップなら診断を表示して停止します。成功時だけ残り167件、AT2a 隔離練習、AT2b 依存実取得練習に進みます。先行した1件は再実行しません。練習で新しく作る venv ではその都度、安全確認を行います。
+
+通常は `$probeOnly = $false` のまま一度実行してください。**切り分けだけが必要な場合**は下の1行を `$probeOnly = $true` にすると、同じ head・ACL・固定資材検査と先行1件だけで終了します。依存を取得せず、受入完了にも数えません。停止未確認のまま再実行しないでください。
+
 ```powershell
 & {
     $ErrorActionPreference = 'Stop'
     if ($PSVersionTable.PSVersion.ToString(2) -ne '5.1') { throw 'Windows PowerShell 5.1 を使用してください' }
+    $probeOnly = $false
     $number = Read-Host 'AT2b の PR 番号'
     $expected = Read-Host 'PR 本文の最終 head（40桁）'
     if ($number -notmatch '^[1-9][0-9]*$' -or $expected -cnotmatch '^[0-9a-f]{40}$') { throw '番号・SHA 不正' }
@@ -260,14 +265,14 @@ print(base64.b64encode(str(folder).encode('utf-8')).decode('ascii'))
     try {
         & $python -I -S -B .\tests\acceptance\dependencies_demo.py --check-materials
         if ($LASTEXITCODE) { throw '固定資材の権限・内容を確認できません' }
-        $test = @'
-import sys, unittest
-suite = unittest.defaultTestLoader.discover('tests/acceptance')
-result = unittest.TextTestRunner(verbosity=2).run(suite)
-sys.exit(0 if result.wasSuccessful() and result.testsRun == 158 and not result.skipped else 1)
-'@
-        & $python -I -S -B -c $test
-        if ($LASTEXITCODE) { throw '専用テストの失敗・スキップ・件数不一致' }
+        if ($probeOnly) {
+            & $python -I -S -B .\tests\acceptance\windows_suite.py --probe-only
+            if ($LASTEXITCODE) { throw '実 Python の先行確認未完了' }
+            '先行確認のみ完了。残りの専用テスト・練習は未実施'
+            return
+        }
+        & $python -I -S -B .\tests\acceptance\windows_suite.py --expected 168
+        if ($LASTEXITCODE) { throw '専用テストの失敗・スキップ・件数不一致。練習中止' }
         & $python -I -S -B .\tests\acceptance\prepare_demo.py
         if ($LASTEXITCODE) { throw '初期検査の練習未完了' }
         & $python -I -S -B .\tests\acceptance\dependencies_demo.py
@@ -283,17 +288,23 @@ sys.exit(0 if result.wasSuccessful() and result.testsRun == 158 and not result.s
 
 **合格条件**
 
-- 最終 head 一致、専用テストは158件すべて `OK`、失敗・スキップ0。両入口、NTFS、実 Python の通常終了・中断・時間切れ、起動確認中の撤回・本人変更・保護先変更、無関係な待受・再占有した新所有者の保護を含みます。実行ポリシーで制限された項目は未確認です。
+- 最終 head 一致、先行1件と残り167件がともに `OK` で「専用テスト 168 件成功（先行1件を含む）」、失敗・スキップ0。両入口、NTFS、実 Python の通常終了・中断・時間切れ、起動確認中の撤回・本人変更・保護先変更、無関係な待受・再占有した新所有者の保護を含みます。実行ポリシーで制限された項目は未確認です。
 - 既存のオフライン練習は独立コピー2件、同じレビュー ID、追加承認0回、元の PowerShell 待受 `in_job=True`、別 PID の新所有者 `in_job=False`、保護対象不変です。
 - 実取得の練習は Python 3実体の「専用 Job 所属・停止確認済み」、実測版に Chromium と Headless Shell がともに `149.0.7827.55`、**依存準備完了・対象アプリの試験未実施・受入未判定**、記録確定、比較元なし、追加承認0回、保護対象・環境・現在位置不変、終了0。再準備・依存差と異常系は専用テストで自動確認します。
 - 失敗時は練習先の `ShogiAT\runs\<実行ID>` と `work` を保全します。`logs` はローカル限定です。実 Python の所属や終了を確認できない場合は `children[].interpreters` の PID・作成時刻・所属・停止と待受を確認し、停止不明なら再実行も整理も保留します。安全な起動経路を実証できなければ、Python 起動・停止対応を独立した修正に分け、実導入は保留します。戻す際は従来の照会と手動準備に戻ります。共有するのは SHA、版、件数、工程、終了コード、個人情報を除いた理由だけです。
 
-### 実 Python の起動に失敗した場合
+### 実 Python の起動診断
+
+Windows の [venv ランチャー](https://github.com/python/cpython/blob/v3.12.10/PC/launcher.c#L1956-L1959)は自身のパスを実 Python に渡し、[Store 版](https://github.com/python/cpython/blob/v3.12.10/PC/python_uwp.cpp#L164-L179)が `sys.executable` に反映します。TEMP などが転送されると、ファイルを開くときとプロセスを作るときのパスが異なる場合があります。[CPython 3.12.10 の venv](https://github.com/python/cpython/blob/v3.12.10/Lib/venv/__init__.py#L188-L199) に合わせ、Windows では専用 venv の転送先を解決し、元と同じ実体と確認してから起動します。既存の管理用 Python の指定は変えません。
+
+- `AT2B path` の `expected` は管理側の指定、`actual` は実 Python が認識したパスの分類です。表示は `windowsapps`、`localcache`、`temp`、`other` に限ります。これらは場所の手掛かりで、許可条件には使いません。
+- `1` は一致・合格、`0` は不一致、`x` は確認できなかった項目です。`lexical` はパス表記、`resolved` は実体パスの比較です。両者だけで同一性を決めません。起動前に管理側が取得したボリュームとファイル ID を、起動元・子・孫がそれぞれ自分のパスから取得した値と照合します。
+- `layout`（専用 venv の配置）、`file`（python.exe）、`bin`（Scripts）、`root`（専用 venv）、`cfg`（pyvenv.cfg）、`private`（システムのパッケージを無効化）がすべて `1` の場合だけ Job 登録に進みます。同じパス表記でも実体が異なれば停止します。導入時は設定ファイルのハッシュと、site 初期化後の `sys.prefix` が専用 venv で基盤 Python と異なることも確認します。
 
 - `role=0` は起動元の実 Python、`1` は子、`2` は孫です。`phase=wait_ready` では通知を待っていた役割と、起動元の通知前終了・25秒の時間切れを区別します。`exit` は停止処理後の起動元の終了コードです。時間切れ後の強制終了コードを起動失敗の原因と混同しないでください。
 - `AT2B` 行の `start` は制御プログラムの開始、`joined` は実 Python 自身による Job 登録成功です。`error` には取得できた API 名・WinError・errno と、呼び出した次の役割の終了コード `child_exit` を表示します。プログラムに到達しない場合などはこれらの値が得られません。
-- `in_job` は管理側で照合した専用 Job 所属、`in_launcher_job` は起動時の Job 所属、`released` は待受解放です。`launcher_stopped` と `runtime_jobs_empty` だけでは停止確定になりません。実体のハンドルでの停止確認も必要です。`None` は未取得です。停止を証明できない場合、依存準備は終了6で止めます。
-- 専用テスト中の起動エラーは例外の末尾に表示する `stderr.log` を保全します。依存準備の標準エラーは各実行の `runs/<実行ID>/logs/` にあり、結果に対応ファイル名が出ます。子・孫の標準エラーも同じファイルに渡します。原文や個人パス、アカウント名、環境変数は共有しないでください。共有は役割、段階、終了コード、API 名と番号、所属・停止・解放の判定に絞ります。
+- `in_job` は管理側で照合した専用 Job 所属、`in_launcher_job` は起動時の Job 所属、`released` は待受解放です。`launcher_stopped` と `runtime_jobs_empty` だけでは停止確定になりません。実体のハンドルでの停止確認も必要です。通知前に終了してハンドルを確認できなければ、後から PID が見つからなくても `stopped=False` です。`None` は未取得です。停止を証明できない場合、依存準備は終了6で止めます。
+- 専用テスト中の起動エラーは例外の末尾に表示する `stderr.log` を保全します。依存準備の標準エラーは各実行の `runs/<実行ID>/logs/` にあり、結果に対応ファイル名が出ます。子・孫の標準エラーも同じファイルに渡します。原文や個人パス、アカウント名、環境変数は共有しないでください。共有は `AT2B path` の分類と判定、役割、段階、終了コード、API 名と番号、所属・停止・解放の判定に絞ります。
 
 ### 確認用コピーの ACL で停止した場合だけの読取診断
 

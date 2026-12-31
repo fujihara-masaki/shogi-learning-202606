@@ -541,6 +541,8 @@ class ActualPython(unittest.TestCase):
 
             if mode == "normal":
                 run()
+                print("\n" + python_process.diagnosis(entry, "probe", self.folder / mode / "stderr.log"),
+                      flush=True)
                 self.assertEqual(entry["exit_code"], 0)
             else:
                 with self.assertRaises(KeyboardInterrupt if mode == "interrupt" else subprocess.TimeoutExpired):
@@ -551,6 +553,7 @@ class ActualPython(unittest.TestCase):
             stderr = (self.folder / mode / "stderr.log").read_bytes()
             for role in range(3):
                 self.assertIn(f"AT2B role={role} ".encode("ascii"), stderr)
+                self.assertIn(f"AT2B path role={role} ".encode("ascii"), stderr)
             self.assertEqual(len({i["pid"] for i in runtimes}), 3)
             if os.name == "nt":
                 for item in runtimes:

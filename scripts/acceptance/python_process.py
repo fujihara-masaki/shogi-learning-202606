@@ -9,6 +9,7 @@ from contextlib import ExitStack, contextmanager
 from pathlib import Path
 
 import children
+import python_child
 import storage
 from copy_check import Failure, require
 
@@ -81,6 +82,9 @@ def stopped_windows(jobs, handles, records, expected, entry):
 EVENT = re.compile(rb"AT2B role=[012] pid=\d+ step=(?:start|joined|interpreter_mismatch|error) "
                    rb"api=(?:-|OpenJobObjectW|AssignProcessToJobObject|GetProcessTimes) "
                    rb"winerror=(?:None|-?\d+) errno=(?:None|-?\d+) child_exit=(?:None|-?\d+)")
+PATH_EVENT = re.compile(rb"AT2B path role=[012] expected=(?:windowsapps|localcache|temp|other) "
+                        rb"actual=(?:windowsapps|localcache|temp|other) lexical=[01] resolved=[01x] "
+                        rb"layout=[01] file=[01x] bin=[01x] root=[01x] cfg=[01x] private=[01x]")
 
 
 def api_error(exc):
@@ -107,7 +111,7 @@ def diagnosis(entry, operation, log):
         with log.open("rb") as stream:
             lines.append(f"stderr_bytes={log.stat().st_size}")
             for line in stream.read(8192).splitlines():
-                if len(line) <= 180 and EVENT.fullmatch(line):
+                if len(line) <= 180 and (EVENT.fullmatch(line) or PATH_EVENT.fullmatch(line)):
                     lines.append(line.decode("ascii"))
     except (OSError, ValueError):
         lines.append("stderr unavailable")
@@ -144,12 +148,22 @@ def managed(python, operation, args, cwd, env, entry, checkpoint, folder, *, bef
 
 @contextmanager
 def _launch(python, operation, args, cwd, env, entry, checkpoint, folder, *, before_release, **streams):
+    entry.update(role=0, phase="interpreter", interpreters=[])
     env = dict(env, AT_INTERPRETER=str(python))
+    if operation != "venv":
+        python = Path(python)
+        # Like CPython's EnvBuilder (bpo-45337), launch the real path on
+        # Windows. Bind both views to the same private venv before execution.
+        ids = python_child.venv_ids(python)
+        if os.name == "nt":
+            python = python.resolve(strict=True)
+            require(python_child.venv_ids(python) == ids, "専用 venv の転送先が不一致")
+        env["AT_VENV_IDS"] = json.dumps(ids)
     count = 3 if operation == "probe" else 1
     argv = [str(python), "-I", "-S", "-B", str(CHILD), str(folder), "0", operation, *args]
     expected = 1
     jobs, handles = [], []
-    records = entry["interpreters"] = []
+    records = entry["interpreters"]
     with ExitStack() as stack:
         if os.name == "nt":
             import windows_job as win

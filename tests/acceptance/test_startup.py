@@ -1,12 +1,14 @@
 """Startup failures must be diagnosable without trusting stderr or relaxing a gate."""
 import ctypes
 import io
+import json
 import os
 import runpy
 import subprocess
 import sys
 import tempfile
 import unittest
+import venv
 from contextlib import redirect_stderr
 from pathlib import Path
 from unittest.mock import Mock, patch
@@ -61,9 +63,12 @@ class StartupTests(unittest.TestCase):
             env = dependencies.environment(root, Path(sys.executable), root / "browsers")
             folder = root / "probe"
             release = Mock()
+            target = root / ".venv"
+            venv.EnvBuilder(with_pip=False, symlinks=False).create(target)
+            python = target / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
             with patch.object(python_process, "CHILD", root / "private-missing.py"), \
                     self.assertRaisesRegex(Failure, "role=0.*exit=") as caught:
-                python_process.probe(sys.executable, root, env, entry, lambda: None, folder,
+                python_process.probe(python, root, env, entry, lambda: None, folder,
                                      before_release=release)
             release.assert_not_called()
             self.assertFalse((folder / "0.go").exists())
@@ -93,10 +98,9 @@ class StartupTests(unittest.TestCase):
                 win["join_runtime"]("test")
             winerror.assert_called_once_with(5)
         raw = io.StringIO()
-        with patch.object(sys, "argv", ["test", "private", "2"]), redirect_stderr(raw):
-            python_child.diagnostic("error", caught.exception)
-            sys.argv[2] = "1"
-            python_child.diagnostic("error", subprocess.CalledProcessError(101, "private"))
+        with redirect_stderr(raw):
+            python_child.diagnostic(2, "error", caught.exception)
+            python_child.diagnostic(1, "error", subprocess.CalledProcessError(101, "private"))
         with tempfile.TemporaryDirectory() as temp:
             log = Path(temp) / "stderr.log"
             log.write_text(raw.getvalue() + "private traceback\n", encoding="ascii")
@@ -115,3 +119,130 @@ class StartupTests(unittest.TestCase):
         with patch.dict(sys.modules, windows_job=Mock()):
             self.assertFalse(python_process.stopped_windows([job], [], [], 1, entry))
         self.assertTrue(entry["runtime_jobs_empty"])
+
+    def test_pip_failure_after_argv_change_keeps_role_and_original_error(self):
+        failure = RuntimeError("private failure")
+
+        def fail(*args, **kwargs):
+            self.assertEqual(sys.argv[2], "--disable-pip-version-check")
+            raise failure
+
+        raw = io.StringIO()
+        with patch.object(sys, "argv", ["test", "private", "0", "pip"]), redirect_stderr(raw), \
+                patch.object(python_child, "main", side_effect=lambda role: python_child.run_pip([])), \
+                patch.object(runpy, "run_module", side_effect=fail), self.assertRaises(RuntimeError) as caught:
+            python_child.run()
+        self.assertIs(caught.exception, failure)
+        self.assertRegex(raw.getvalue(), r"AT2B role=0 pid=\d+ step=error")
+        self.assertNotIn("private", raw.getvalue())
+
+    def test_failed_diagnostic_cannot_hide_exception(self):
+        with patch.object(sys, "argv", ["test", "private", "1"]), \
+                patch.object(python_child, "main", side_effect=RuntimeError("original")), \
+                patch.object(python_child, "diagnostic", side_effect=OSError), \
+                self.assertRaisesRegex(RuntimeError, "original"):
+            python_child.run()
+
+
+class InterpreterTests(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        self.exe = self.environment("private-name")
+        self.cfg = self.exe.parent.parent / "pyvenv.cfg"
+        self.enterContext(patch.dict(os.environ, AT_INTERPRETER=str(self.exe),
+                                     AT_VENV_IDS=json.dumps(python_child.venv_ids(self.exe))))
+        self.raw = self.enterContext(redirect_stderr(io.StringIO()))
+
+    def environment(self, name):
+        root = self.root / name
+        exe = root / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
+        exe.parent.mkdir(parents=True)
+        exe.write_bytes(b"same bytes")
+        (root / "pyvenv.cfg").write_text("home = test\ninclude-system-site-packages = false\n")
+        return exe
+
+    def check(self, actual, operation="probe", args=()):
+        with patch.object(sys, "executable", str(actual)):
+            python_child.check_interpreter(0, operation, args)
+
+    def test_same_venv_different_spelling_and_anonymous_diagnosis(self):
+        (self.root / "LocalCache").mkdir()
+        alias = self.root / "LocalCache" / ".." / self.exe.relative_to(self.root)
+        self.assertNotEqual(alias, self.exe)
+        self.assertTrue(alias.samefile(self.exe))
+        self.check(alias)
+        self.check(alias, "seed", [str(self.cfg.parent)])
+        log = self.root / "stderr.log"
+        log.write_text(self.raw.getvalue() + self.raw.getvalue().replace("localcache", "private-name"))
+        note = python_process.diagnosis({"interpreters": []}, "probe", log)
+        self.assertIn("actual=localcache lexical=0 resolved=1 layout=1 file=1 bin=1 root=1 cfg=1 private=1", note)
+        self.assertNotIn("private-name", note)
+        self.assertNotIn(str(self.root), note)
+
+    def test_identical_copy_or_base_interpreter_denied(self):
+        other = self.environment("WindowsApps")
+        for exe in (other, Path(sys.executable), self.root / "missing" / "python.exe"):
+            with self.subTest(exe=exe.name), self.assertRaisesRegex(RuntimeError, "unexpected interpreter"):
+                self.check(exe)
+        self.assertIn("actual=windowsapps", self.raw.getvalue())
+        self.assertIn("file=0 bin=0 root=0 cfg=0", self.raw.getvalue())
+        self.assertIn("file=x", self.raw.getvalue())
+        self.assertIn("step=interpreter_mismatch", self.raw.getvalue())
+
+    def test_same_spelling_replaced_executable_denied(self):
+        self.exe.rename(self.exe.with_suffix(".old"))
+        self.exe.write_bytes(b"same bytes")
+        with self.assertRaises(RuntimeError):
+            self.check(self.exe)
+        self.assertIn("lexical=1 resolved=1 layout=1 file=0", self.raw.getvalue())
+
+    def test_cfg_replacement_or_system_site_denied(self):
+        original = self.cfg.read_bytes()
+        self.cfg.write_text("include-system-site-packages = true\n")
+        with self.assertRaises(RuntimeError):
+            self.check(self.exe)
+        self.assertIn("cfg=1 private=0", self.raw.getvalue())
+        self.cfg.rename(self.cfg.with_suffix(".old"))
+        self.cfg.write_bytes(original)
+        with self.assertRaises(RuntimeError):
+            self.check(self.exe)
+        self.assertIn("cfg=0", self.raw.getvalue())
+
+    def test_different_installation_target_denied(self):
+        with self.assertRaises(RuntimeError):
+            self.check(self.exe, "pip", [str(self.root / "other")])
+        self.assertIn("layout=0", self.raw.getvalue())
+
+
+class WindowsOrderTests(unittest.TestCase):
+    def exercise(self, outcome="ok", expected=2):
+        import windows_suite
+        from contextlib import redirect_stdout
+
+        seen = []
+
+        def probe():
+            seen.append("probe")
+            if outcome == "skip":
+                raise unittest.SkipTest("unconfirmed")
+            if outcome == "fail":
+                raise AssertionError("failed")
+
+        first = unittest.FunctionTestCase(probe)
+        first.id = lambda: windows_suite.PROBE
+        other = unittest.FunctionTestCase(lambda: seen.append("other"))
+        suite = unittest.TestSuite([other, unittest.TestSuite([first])])
+        with redirect_stdout(io.StringIO()):
+            result = windows_suite.check(suite, expected, unittest.TextTestRunner(stream=io.StringIO()))
+        return result, seen
+
+    def test_probe_first_once(self):
+        self.assertEqual(self.exercise(), (True, ["probe", "other"]))
+        self.assertEqual(self.exercise(expected=None), (True, ["probe"]))
+
+    def test_failed_or_skipped_probe_blocks_rest(self):
+        for outcome in ("fail", "skip"):
+            self.assertEqual(self.exercise(outcome), (False, ["probe"]))
+
+    def test_wrong_count_stops(self):
+        self.assertEqual(self.exercise(expected=3), (False, []))
