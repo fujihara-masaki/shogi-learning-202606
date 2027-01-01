@@ -14,6 +14,18 @@ POWERSHELL = (
 )
 
 
+class CopyResult(unittest.TextTestResult):
+    def stopTest(self, test):
+        try:
+            if os.path.lexists(Path.cwd() / "%SystemDrive%"):
+                raise AssertionError(f"unexpected literal SystemDrive directory after {test.id()}")
+        except (OSError, AssertionError):
+            self.addFailure(test, sys.exc_info())
+            self.stop()
+        finally:
+            super().stopTest(test)
+
+
 def cases(suite):
     for item in suite:
         if isinstance(item, unittest.TestSuite):
@@ -65,6 +77,6 @@ if __name__ == "__main__":
     mode.add_argument("--expected", type=int)
     options = parser.parse_args()
     suite = unittest.defaultTestLoader.discover(str(Path(__file__).resolve().parent))
-    sys.exit(0 if check(suite, options.expected, unittest.TextTestRunner(verbosity=2),
+    sys.exit(0 if check(suite, options.expected, unittest.TextTestRunner(verbosity=2, resultclass=CopyResult),
                         preflight_only=options.preflight_only,
                         powershell_only=options.powershell_only, node_only=options.node_only) else 1)

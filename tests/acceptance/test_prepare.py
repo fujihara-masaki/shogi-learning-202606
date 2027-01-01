@@ -452,8 +452,10 @@ class Preparation(unittest.TestCase):
         with patch.dict(os.environ, {k: SECRET for k in keys}):
             env = children.environment(self.local, Path(sys.executable))
             raw = subprocess.check_output([sys.executable, "-I", "-S", "-B", "-c",
-                                           "import os; print(list(os.environ.values()))"], env=env)
-            self.assertNotIn(SECRET.encode(), raw)
+                                           "import os; print(any(k in os.environ for k in " + repr(keys) + "))"],
+                                          cwd=self.local, env=env)
+            self.assertEqual(raw.strip(), b"False")
+            self.assertFalse((self.local / "%SystemDrive%").exists())
 
     def test_protection_and_listener_takeover(self):
         self.check_guards(inject_failures=True)

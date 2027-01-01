@@ -12,14 +12,24 @@ import reviews
 STOP_SECONDS = 5
 
 
+def windows_environment(system, scratch):
+    # An unexpanded %SystemDrive% is a relative directory name on Windows.
+    # Derive the drive from Windows, never forward a caller's SystemDrive.
+    if not system.is_absolute() or len(system.drive) != 2 or system.drive[1] != ":":
+        raise ValueError("Windows システムドライブを確認できません")
+    private = str(scratch)
+    return dict(SystemRoot=str(system), WINDIR=str(system), SystemDrive=system.drive,
+                USERPROFILE=private, LOCALAPPDATA=private, APPDATA=private,
+                ProgramData=private, ALLUSERSPROFILE=private)
+
+
 def environment(scratch, executable):
     folders = [str(executable.parent)]
     env = {name: str(scratch) for name in ("HOME", "TMPDIR", "TEMP", "TMP", "XDG_CONFIG_HOME")}
     if os.name == "nt":
         system = Path(os.environ["SystemRoot"])
         folders.extend(map(str, (system / "System32", system)))
-        env.update(SystemRoot=str(system), WINDIR=str(system), USERPROFILE=str(scratch),
-                   LOCALAPPDATA=str(scratch), APPDATA=str(scratch))
+        env.update(windows_environment(system, scratch))
     else:
         folders.append(os.defpath)
     return dict(env, PATH=os.pathsep.join(folders), LC_ALL="C")

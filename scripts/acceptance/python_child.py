@@ -166,30 +166,57 @@ def check_site(target, empty):
     return packages
 
 
-def guard_scripts(folder):
-    """The backend CLI tests start further venv launchers via sys.executable.
+def publish(path, fields):
+    tmp = path.with_name(path.name + ".tmp")
+    with tmp.open("x", encoding="ascii") as stream:
+        json.dump(fields, stream)
+    tmp.replace(path)
 
-    Keep their cwd/arguments/streams. Even a Store runtime outside the launcher
-    job must join the real pytest job and wait for a separate release.
-    """
+
+def startup_error(folder, role, phase, exc, identity):
+    # The CLI owns both streams. Send a bounded error record over the control channel.
+    try:
+        publish(folder / f"{role}.error", dict(identity, role=role, phase=phase,
+                api=getattr(exc, "api", None), winerror=getattr(exc, "winerror", None),
+                errno=getattr(exc, "errno", None)))
+    except Exception:
+        pass  # No ready notification still blocks release and a successful stop.
+
+
+def guard_scripts(folder):
+    """Request a fresh role job before starting each backend CLI launcher."""
     import itertools
     sequence = itertools.count(1)
+    if os.name == "nt":
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+        from windows_job import creation_time
+        sys.path.pop(0)
 
     class ScriptProcess(subprocess.Popen):
         def __init__(self, args, *positional, **kwargs):
-            if isinstance(args, (list, tuple)) and args and Path(args[0]) == Path(sys.executable):
-                if len(args) < 2 or not str(args[1]).endswith(".py"):
-                    raise RuntimeError("unsupported Python child")
-                role = next(sequence)
-                (folder / f"{role}.pending").touch(exist_ok=False)
-                args = [sys.executable, "-I", "-S", "-B", __file__, str(folder), str(role), "script",
-                        os.environ["AT_INTERPRETER_ROOT"], *args[1:]]
-            super().__init__(args, *positional, **kwargs)
+            if not (isinstance(args, (list, tuple)) and args and Path(args[0]) == Path(sys.executable)):
+                super().__init__(args, *positional, **kwargs)
+                return
+            if len(args) < 2 or not str(args[1]).endswith(".py"):
+                raise RuntimeError("unsupported Python child")
+            role = next(sequence)
+            (folder / f"{role}.pending").touch(exist_ok=False)
+            try:
+                wait_for(folder / f"{role}.start")
+                command = [sys.executable, "-I", "-S", "-B", __file__, str(folder), str(role),
+                           "script", os.environ["AT_INTERPRETER_ROOT"], *args[1:]]
+                super().__init__(command, *positional, **kwargs)
+                if os.name == "nt":
+                    publish(folder / f"{role}.launcher", dict(pid=self.pid, role=role,
+                            created_filetime=creation_time(self)))
+            except BaseException as exc:
+                startup_error(folder, role, "launch", exc, {})
+                raise
 
     subprocess.Popen = ScriptProcess
 
 
-def main(role):
+def main(role, identity=None):
     folder, _, operation, *args = sys.argv[1:]
     folder = Path(folder)
     if operation == "probe":
@@ -200,13 +227,16 @@ def main(role):
     with redirect_stderr(StringIO() if operation == "script" else sys.stderr):
         source = check_runtime(role)
         check_interpreter(role, operation, args)
-    identity = {"pid": os.getpid(), "role": role}
+    if identity is None:
+        identity = {"pid": os.getpid(), "role": role}
     if os.name == "nt":
         sys.path.insert(0, str(Path(__file__).resolve().parent))
         from windows_job import join_runtime
         sys.path.pop(0)
         if operation == "script":
-            identity["created_filetime"] = join_runtime(os.environ["AT_JOB"] + "0", inherited=True)
+            prefix = os.environ["AT_JOB"]
+            identity["created_filetime"] = join_runtime(prefix + str(role), parent=prefix + "0",
+                                                       status=identity)
         else:
             identity["created_filetime"] = join_runtime(os.environ["AT_JOB"] + str(role))
         if operation == "probe":
@@ -220,9 +250,7 @@ def main(role):
         listener.bind(("127.0.0.1", 0))
         listener.listen()
         identity["port"] = listener.getsockname()[1]
-    ready = folder / str(role)
-    ready.with_suffix(".tmp").write_text(json.dumps(identity), encoding="ascii")
-    ready.with_suffix(".tmp").replace(ready)
+    publish(folder / str(role), identity)
     wait_for(folder / f"{role}.go")
 
     if operation == "venv":
@@ -297,6 +325,17 @@ def run_pip(args):
 
 def run():
     role = int(sys.argv[2])  # pip replaces sys.argv and may then raise.
+    if sys.argv[3:4] == ["script"]:
+        folder = Path(sys.argv[1])
+        identity = dict(pid=os.getpid(), role=role)
+        try:
+            main(role, identity)
+        except BaseException as exc:
+            if (folder / f"{role}.go").exists():
+                raise  # Preserve the application exception or SystemExit unchanged.
+            startup_error(folder, role, "before_ready", exc, identity)
+            raise SystemExit(125) from None
+        return
     try:
         main(role)
     except Exception as exc:

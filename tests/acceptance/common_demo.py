@@ -98,9 +98,22 @@ class Drill(test_prepare.Preparation):
         self.assertEqual([c["command"] for c in tasks], list(common.STAGES))
         self.assertTrue(all(c["stopped"] and c["exit_code"] == 0 for c in tasks))
         print(prepare.report(data))
-        self.assertGreater(len(tasks[0]["interpreters"]), 1)
+        pytest = tasks[0]
+        total = len(pytest["interpreters"])
+        self.assertGreater(total, 1)
+        self.assertEqual(total, pytest["pending_count"] + 1)
+        for key in ("expected_interpreters", "observed_interpreters", "verified_interpreters",
+                    "released_interpreters", "stopped_interpreters"):
+            self.assertEqual(pytest[key], total, key)
+        print("Python 予定・実体・照合・許可・停止", total, "CLI", total - 1)
+        path = self.root / "runs" / data["id"] / data["stages"]["pytest"]["controller"]
+        self.assertEqual(path.read_text(encoding="utf-8"), pytest["diagnostic"] + "\n")
         if os.name == "nt":
-            self.assertTrue(all(i["in_job"] and i["stopped"] for i in tasks[0]["interpreters"]))
+            self.assertTrue(pytest["runtime_jobs_empty"])
+            self.assertEqual(len(pytest["cli_launchers"]), total - 1)
+            self.assertEqual(len({i["job_handle"] for i in pytest["interpreters"]}), total)
+            for item in pytest["interpreters"] + pytest["cli_launchers"]:
+                self.assertTrue(all(item[k] for k in ("in_job", "same_pid", "same_creation", "signaled", "stopped")))
             for task in tasks:
                 self.assertTrue(task["in_job"] and task["job_active"] == 0)
                 self.assertTrue(all(m["in_job"] and m["stopped"] for m in task["members"]))

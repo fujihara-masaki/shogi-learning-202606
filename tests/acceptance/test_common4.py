@@ -237,6 +237,40 @@ class Pipeline(unittest.TestCase):
         self.assertEqual(data["first_failure"]["exit_code"], 21)
         self.assertIn("未確定", data["recording"])
 
+    def test_cli_missing_before_ready_preserves_pytest_failure_and_blocks_retry(self):
+        self.mode["pytest"] = "both"
+
+        def missing(checks, name):
+            entry = checks.data["children"][-1]
+            entry.update(expected_interpreters=30, observed_interpreters=1, stopped_interpreters=1,
+                         runtime_problem="before_ready", diagnostic="role=18 AssignProcessToJobObject winerror=5")
+
+        self.hook = missing
+        data = self.run_case(6)
+        first = data["first_failure"]
+        self.assertEqual((first["code"], first["stage"], first["exit_code"]), (4, "pytest", 21))
+        folder = self.case.root / "runs" / data["id"]
+        diag = data["stages"]["pytest"]["controller"]
+        self.assertIn("winerror=5", (folder / diag).read_text())
+        self.assertIn("role=18", (folder / "result.md").read_text(encoding="utf-8"))
+        for name in STAGES[1:]:
+            self.assertEqual(data["stages"][name]["state"], "未実施")
+        self.assertIn(data["id"], self.run_case(6)["reason"])
+        self.assertEqual(self.called, ["pytest"])
+
+    def test_controller_log_failure_preserves_pytest_exit(self):
+        self.mode["pytest"] = "fail"
+
+        def conflict(checks, name):
+            checks.data["children"][-1]["diagnostic"] = "role=1"
+            (checks.logs / "pytest.controller.log").write_bytes(b"existing")
+
+        self.hook = conflict
+        data = self.run_case(7)
+        self.assertEqual(data["first_failure"]["exit_code"], 21)
+        self.assertEqual(data["first_failure"]["code"], 4)
+        self.assertEqual(self.called, ["pytest"])
+
     def test_interrupt_and_unconfirmed_worker_keep_cause_and_block_retry(self):
         self.mode["Vitest"] = "interrupt_unconfirmed"
         data = self.run_case(6)

@@ -105,13 +105,20 @@ class Job:
         check(kernel.CloseHandle(self.handle), "CloseHandle")
 
 
-def join_runtime(name, *, inherited=False):
-    """Called by the real interpreter, before site initialization or pip."""
-    job = HANDLE(check(kernel.OpenJobObjectW(5 if inherited else 1, False, name), "OpenJobObjectW"))  # ASSIGN_PROCESS
+def join_runtime(name, *, parent=None, status=None):
+    """Join an empty role job. The launcher may have placed us in a different hierarchy."""
+    current = HANDLE(-1)
+    if parent is not None:
+        status["had_job"] = member(current, None)
+        pytest_job = HANDLE(check(kernel.OpenJobObjectW(4, False, parent), "OpenJobObjectW"))  # QUERY
+        try:
+            status["in_pytest_job"] = member(current, pytest_job)
+        finally:
+            kernel.CloseHandle(pytest_job)
+    job = HANDLE(check(kernel.OpenJobObjectW(1, False, name), "OpenJobObjectW"))  # ASSIGN_PROCESS
     try:
-        if not inherited or not member(HANDLE(-1), job):
-            check(kernel.AssignProcessToJobObject(job, HANDLE(-1)), "AssignProcessToJobObject")
-        return created(HANDLE(-1))
+        check(kernel.AssignProcessToJobObject(job, current), "AssignProcessToJobObject")
+        return created(current)
     finally:
         kernel.CloseHandle(job)
 

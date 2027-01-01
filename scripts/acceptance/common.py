@@ -296,6 +296,23 @@ class Tests:
                 raise Failure(first["reason"], first["code"]) from None
             raise Failure(f"{name} 起動・実体確認失敗") from None
         finally:
+            if name == "pytest" and "diagnostic" in entry:
+                try:
+                    storage.validate(self.logs)
+                    path = self.logs / "pytest.controller.log"
+                    raw = (entry["diagnostic"] + "\n").encode("utf-8")
+                    with path.open("xb") as stream:
+                        if stream.write(raw) != len(raw):
+                            raise OSError
+                        stream.flush()
+                        os.fsync(stream.fileno())
+                    digest = hashlib.sha256(raw).hexdigest()
+                    if resolution.digest(path) != digest:
+                        raise OSError
+                    detail.setdefault("sha256", {})[path.name] = digest
+                    detail["controller"] = "logs/" + path.name
+                except (OSError, ValueError):
+                    failed.set()
             if failed.is_set():
                 self.data["record_error"] = True
                 issue(self.data, f"{name} ログ作成・書込み・読戻し失敗")

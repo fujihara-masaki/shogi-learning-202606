@@ -62,6 +62,13 @@ def verify_home(target, base):
             "専用 venv の home が管理側で確認した基盤と不一致")
 
 
+def close_job(job, entry):
+    try:
+        job.close()
+    except OSError as exc:
+        entry.update(stopped=False, stop_error=api_error(exc))
+
+
 def verify_windows(item, job, launcher_job, stack):
     import windows_job as win
 
@@ -71,7 +78,9 @@ def verify_windows(item, job, launcher_job, stack):
     item["in_launcher_job"] = win.member(handle, win.HANDLE(launcher_job))
     item["observed_filetime"] = win.created(handle)
     require(item["in_job"] and item["created_filetime"] == item["observed_filetime"]
+            and win.check(win.kernel.GetProcessId(handle), "GetProcessId") == item["pid"]
             and not win.exited(handle, 0), GUARD_ERROR)
+    item["verified"] = True
     if "port" in item:
         require(win.listener_pids(item["port"]) == [item["pid"]], "Python 待受所有者が不一致")
     return handle
@@ -85,41 +94,220 @@ def wait_ready(child, folder, role):
         require(code is None, f"{GUARD_ERROR}。role={role} 通知前に起動元が終了 exit={code}")
         require(time.monotonic() < deadline, f"{GUARD_ERROR}。role={role} 通知待ち時間切れ（25秒）")
         time.sleep(0.02)
-    storage.validate(path, directory=False)
-    item = json.loads(path.read_text(encoding="ascii"))
-    require(item["role"] == role and item["pid"] > 0, GUARD_ERROR)
+    item = read_event(path, role)
+    require(item.get("pid", 0) > 0, GUARD_ERROR)
     return item
 
 
-def stopped_windows(jobs, handles, records, expected, entry):
+def read_event(path, role):
+    storage.validate(path, directory=False)
+    require(path.stat().st_size <= 1024, GUARD_ERROR)
+    event = json.loads(path.read_text(encoding="ascii"))
+    require(isinstance(event, dict) and type(event.get("role")) is int and event["role"] == role,
+            GUARD_ERROR)
+    # Never echo arbitrary text from a child into the controller log.
+    for key, value in event.items():
+        if key in ("had_job", "in_pytest_job"):
+            require(type(value) is bool, GUARD_ERROR)
+        elif key in ("pid", "created_filetime", "created_ticks", "port", "role"):
+            require(type(value) is int and (key == "role" or value > 0), GUARD_ERROR)
+        elif key in ("winerror", "errno"):
+            require(value is None or type(value) is int, GUARD_ERROR)
+        elif key == "api":
+            require(value in (None, "OpenJobObjectW", "AssignProcessToJobObject",
+                              "GetProcessTimes", "IsProcessInJob"), GUARD_ERROR)
+        elif key == "phase":
+            require(value in ("launch", "before_ready"), GUARD_ERROR)
+        else:
+            raise Failure(GUARD_ERROR)
+    return event
+
+
+def verify_group(item, child):
+    pid = item["pid"]
+    item["group"] = os.getpgid(pid)
+    ticks = Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[19]
+    require(item["group"] == child.pid and item["created_ticks"] == int(ticks), GUARD_ERROR)
+    item["verified"] = True
+
+
+class ScriptGate:
+    """One outstanding sequential CLI. Reserve and journal its job before Popen."""
+    def __init__(self, entry, folder, jobs, prefix, stack, handles, checkpoint, before_release):
+        self.entry, self.folder, self.jobs, self.prefix = entry, folder, jobs, prefix
+        self.stack, self.handles = stack, handles
+        self.checkpoint, self.before_release = checkpoint, before_release
+        self.launchers = []
+        self.started = 0
+        entry.update(cli_launchers=[], expected_interpreters=1)
+
+    def error(self, role):
+        path = self.folder / f"{role}.error"
+        if path.is_file():
+            self.entry["startup_error"] = read_event(path, role)
+            return True
+        return False
+
+    def poll(self, child):
+        entry = self.entry
+        role = len(entry["interpreters"])
+        pending = self.folder / f"{role}.pending"
+        if self.started < role and not pending.is_file():
+            return
+        try:
+            if self.started < role:
+                entry.update(role=role, phase="request", expected_interpreters=role + 1)
+                storage.validate(pending, directory=False)
+                if self.jobs:
+                    import windows_job as win
+                    with children.defer_interrupt():
+                        job = win.Job(self.prefix + str(role))
+                        self.stack.callback(close_job, job, entry)
+                        self.jobs.append(job)
+                self.checkpoint()
+                self.before_release()
+                self.started = role
+                self.deadline = time.monotonic() + 25
+                (self.folder / f"{role}.start").touch(exist_ok=False)
+            entry["phase"] = "wait_ready"
+            require(not self.error(role), f"Python CLI role={role} 実体通知前に起動失敗")
+            require(time.monotonic() < self.deadline, f"Python CLI role={role} 通知待ち時間切れ")
+            if self.jobs and len(self.launchers) < role:
+                path = self.folder / f"{role}.launcher"
+                if not path.is_file():
+                    return
+                launcher = read_event(path, role)
+                entry["cli_launchers"].append(launcher)
+                self.launchers.append(verify_windows(launcher, self.jobs[0], entry["job_handle"], self.stack))
+            if not (self.folder / str(role)).is_file():
+                if self.jobs:
+                    import windows_job as win
+                    require(not win.exited(self.launchers[-1], 0),
+                            f"Python CLI role={role} 実体通知前にランチャー終了")
+                return
+            item = wait_ready(child, self.folder, role)
+            entry["interpreters"].append(item)
+            entry["phase"] = "verify"
+            if self.jobs:
+                self.handles.append(verify_windows(item, self.jobs[role], entry["job_handle"], self.stack))
+            else:
+                verify_group(item, child)
+            entry["phase"] = "before_release"
+            self.checkpoint()
+            self.before_release()
+            (self.folder / f"{role}.go").touch(exist_ok=False)
+            item["authorized"] = True
+            entry["phase"] = "running"
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            if isinstance(exc, OSError):
+                entry["api_error"] = api_error(exc)
+            raise Failure(f"Python CLI role={role} {GUARD_ERROR}") from None
+
+    def reconcile(self):
+        # Count even a request made just before interruption, and never lose a
+        # previously observed role if its control file disappears.
+        entry = self.entry
+        pending = {p.name for p in self.folder.glob("*.pending")}
+        expected = max(entry["expected_interpreters"], 1 + len(pending))
+        entry.update(pending_count=len(pending), expected_interpreters=expected)
+        for role in range(1, expected):
+            if self.error(role):
+                return False
+        return (pending == {f"{role}.pending" for role in range(1, expected)}
+                and self.started == expected - 1
+                and all((self.folder / f"{i}.start").is_file() for i in range(1, expected))
+                and all((self.folder / f"{i}.go").is_file() == bool(item.get("authorized"))
+                        for i, item in enumerate(entry["interpreters"])))
+
+
+def stopped_windows(jobs, handles, records, expected, entry, launchers=()):
     import windows_job as win
 
+    deadline = time.monotonic() + children.STOP_SECONDS
+    states = entry["runtime_jobs"] = [dict(role=i, active=None) for i in range(len(jobs))]
     entry["runtime_jobs_empty"] = False
     stopped = True
-    for job in reversed(jobs):
+    for state, job in reversed(list(zip(states, jobs))):
         try:
-            if job.active():
+            state["before"] = job.active()
+            if state["before"]:
                 job.terminate()
         except OSError as exc:
-            entry["stop_error"] = api_error(exc)
+            state["error"] = entry["stop_error"] = api_error(exc)
             stopped = False
-    deadline = time.monotonic() + children.STOP_SECONDS
-    for item, handle in zip(records, handles):
+    for items, pins in ((records, handles), (entry.get("cli_launchers", []), launchers)):
+        for item, handle in zip(items, pins):
+            try:
+                item["same_pid"] = win.check(win.kernel.GetProcessId(handle), "GetProcessId") == item["pid"]
+                item["same_creation"] = win.created(handle) == item["created_filetime"]
+                ms = max(0, int((deadline - time.monotonic()) * 1000))
+                item["signaled"] = win.exited(handle, ms)
+                if not item["signaled"]:
+                    entry["runtime_timeout"] = True
+                item["stopped"] = (item["verified"] and item["same_pid"] and item["same_creation"]
+                                   and item["signaled"] and time.monotonic() <= deadline)
+                if "port" in item:
+                    item["released"] = item["pid"] not in win.listener_pids(item["port"])
+                    stopped &= item["released"]
+                stopped &= item["stopped"]
+            except OSError as exc:
+                item["stop_error"] = entry["stop_error"] = api_error(exc)
+                stopped = False
+    for state, job in zip(states, jobs):
         try:
-            item["stopped"] = win.exited(handle, max(0, int((deadline - time.monotonic()) * 1000)))
-            if "port" in item:
-                item["released"] = item["pid"] not in win.listener_pids(item["port"])
-                stopped &= item["released"]
-            stopped &= item["stopped"]
+            while True:
+                state["active"] = job.active()
+                left = deadline - time.monotonic()
+                if left <= 0:
+                    entry["runtime_timeout"] = True
+                    stopped = False
+                    break
+                if not state["active"]:
+                    break
+                time.sleep(min(0.02, left))
         except OSError as exc:
-            entry["stop_error"] = api_error(exc)
+            state["active"] = None
+            state["error"] = entry["stop_error"] = api_error(exc)
             stopped = False
-    while any(job.active() for job in jobs):
-        if time.monotonic() >= deadline:
-            return False
-        time.sleep(0.02)
-    entry["runtime_jobs_empty"] = True
-    return stopped and len(handles) == expected
+    entry["runtime_jobs_empty"] = all(s["active"] == 0 for s in states)
+    return (stopped and entry["runtime_jobs_empty"] and len(handles) == len(records) == expected
+            and len(launchers) == len(entry.get("cli_launchers", [])))
+
+
+def finish_python(entry, jobs, handles, expected, gate):
+    records = entry["interpreters"]
+    entry["launcher_stopped"] = entry.get("stopped")
+    entry["stopped"] = False
+    entry["expected_interpreters"] = max(expected, entry.get("expected_interpreters", 0))
+    if jobs:
+        started = time.monotonic()
+        confirmed = stopped_windows(jobs, handles, records, entry["expected_interpreters"], entry,
+                                    gate.launchers if gate else ())
+        entry["runtime_stop_seconds"] = round(time.monotonic() - started, 3)
+    else:
+        confirmed = entry["launcher_stopped"] is True
+        for item in records:
+            item["stopped"] = confirmed and item.get("verified", False)
+    entry.update(observed_interpreters=len(records),
+                 verified_interpreters=sum(bool(i.get("verified")) for i in records),
+                 released_interpreters=sum(bool(i.get("authorized")) for i in records),
+                 stopped_interpreters=sum(bool(i.get("stopped")) for i in records))
+    consistent = not gate or gate.reconcile()
+    expected = entry["expected_interpreters"]
+    if not consistent or len(records) < expected:
+        entry["runtime_problem"] = "before_ready" if len(records) < expected else "request_mismatch"
+    elif entry["verified_interpreters"] != expected:
+        entry["runtime_problem"] = "identity"
+    elif not confirmed or entry["stopped_interpreters"] != expected:
+        entry["runtime_problem"] = "stop_after_ready"
+    elif gate and jobs and (len(jobs) != expected or len(gate.launchers) != expected - 1):
+        entry["runtime_problem"] = "launcher_mismatch"
+    elif gate and entry.get("exit_code") == 0 and entry["released_interpreters"] != expected:
+        entry["runtime_problem"] = "release_mismatch"
+    else:
+        entry["stopped"] = entry["launcher_stopped"] is True
+        if not entry["stopped"]:
+            entry["runtime_problem"] = "launcher_stop"
 
 
 # Child stderr may contain paths, arbitrary launcher output and tracebacks.
@@ -146,10 +334,19 @@ def diagnosis(entry, operation, log):
              f"launcher_pid={entry.get('pid')} exit={entry.get('exit_code')} "
              f"launcher_stopped={entry.get('launcher_stopped')} "
              f"runtime_jobs_empty={entry.get('runtime_jobs_empty')} stopped={entry.get('stopped')}"]
-    for item in entry["interpreters"]:
-        lines.append(" ".join(f"{k}={item.get(k)}" for k in (
-            "role", "pid", "created_filetime", "observed_filetime", "in_job", "in_launcher_job",
-            "stopped", "released")))
+    if operation == "pytest":
+        lines.append(" ".join(f"{k}={entry.get(k)}" for k in (
+            "pending_count", "expected_interpreters", "observed_interpreters", "verified_interpreters",
+            "released_interpreters", "stopped_interpreters", "in_job", "job_processes", "job_active",
+            "runtime_problem",
+            "runtime_timeout", "runtime_stop_seconds", "startup_error")))
+    for kind in ("interpreters", "cli_launchers", "runtime_jobs"):
+        for item in entry.get(kind, []):
+            keys = ("role", "before", "active", "error") if kind == "runtime_jobs" else (
+                "role", "pid", "created_filetime", "observed_filetime", "had_job", "in_pytest_job",
+                "in_job", "in_launcher_job", "authorized", "same_pid", "same_creation", "signaled",
+                "stopped", "released", "stop_error")
+            lines.append(kind + " " + " ".join(f"{k}={item.get(k)}" for k in keys if k in item))
     for key in ("api_error", "stop_error"):
         if key in entry:
             lines.append(f"{key} {entry[key]}")
@@ -183,16 +380,19 @@ def managed(python, operation, args, cwd, env, entry, checkpoint, folder, *, bef
             if operation == "probe":
                 require(child.returncode == 0, "実 Python の子・孫の正常終了を確認できません")
                 require(entry["stopped"], GUARD_ERROR, 6)
-        except Exception as exc:
+        except BaseException as exc:
             if isinstance(exc, OSError):
                 entry["api_error"] = api_error(exc)
             log_name = getattr(streams["errors"], "name", None)
             log = Path(log_name) if isinstance(log_name, (str, Path)) else None
-            entry["diagnostic"] = diagnosis(entry, operation, log)
+            entry["diagnostic"] = diagnosis(entry, operation, None if operation == "pytest" else log)
             exc.add_note(entry["diagnostic"])
             if local_log:
                 exc.add_note(f"標準エラー（ローカル限定） {folder / 'stderr.log'}")
             raise
+        else:
+            if operation == "pytest":
+                entry["diagnostic"] = diagnosis(entry, operation, None)
 
 
 @contextmanager
@@ -216,6 +416,7 @@ def _launch(python, operation, args, cwd, env, entry, checkpoint, folder, *, bef
     argv = [str(python), "-I", "-S", "-B", str(CHILD), str(folder), "0", operation, *args]
     expected = 1
     jobs, handles = [], []
+    gate = prefix = None
     records = entry["interpreters"]
     with ExitStack() as stack:
         if os.name == "nt":
@@ -224,9 +425,10 @@ def _launch(python, operation, args, cwd, env, entry, checkpoint, folder, *, bef
             env = dict(env, AT_JOB=prefix)
             for role in range(count):
                 entry.update(role=role, phase="create_job")
-                job = win.Job(prefix + str(role))
-                stack.callback(job.close)
-                jobs.append(job)
+                with children.defer_interrupt():
+                    job = win.Job(prefix + str(role))
+                    stack.callback(close_job, job, entry)
+                    jobs.append(job)
         try:
             entry.update(role=0, phase="launch")
             with children.managed(argv, cwd, env, entry, checkpoint, **streams) as child:
@@ -239,8 +441,7 @@ def _launch(python, operation, args, cwd, env, entry, checkpoint, folder, *, bef
                         if jobs:
                             handles.append(verify_windows(item, jobs[role], entry["job_handle"], stack))
                         else:
-                            item["group"] = os.getpgid(item["pid"])
-                            require(item["group"] == child.pid, "Python プロセス群が不一致")
+                            verify_group(item, child)
                         entry["phase"] = "before_release"
                         checkpoint()
                         before_release()
@@ -248,46 +449,26 @@ def _launch(python, operation, args, cwd, env, entry, checkpoint, folder, *, bef
                         # Count it before touching the file, even if interrupted.
                         expected = min(role + 2, count)
                         (folder / f"{role}.go").touch(exist_ok=False)
+                        item["authorized"] = True
                 except (OSError, ValueError, KeyError, TypeError) as exc:
                     if isinstance(exc, OSError):
                         entry["api_error"] = api_error(exc)
                     raise Failure(GUARD_ERROR) from None
                 if operation == "pytest":
-                    def release_scripts():
-                        role = len(records)
-                        if not (folder / str(role)).is_file():
-                            return
-                        item = wait_ready(child, folder, role)
-                        records.append(item)
-                        if jobs:
-                            handles.append(verify_windows(item, jobs[0], entry["job_handle"], stack))
-                        else:
-                            item["group"] = os.getpgid(item["pid"])
-                            require(item["group"] == child.pid, GUARD_ERROR)
-                        checkpoint()
-                        before_release()
-                        (folder / f"{role}.go").touch(exist_ok=False)
-                    child.release_scripts = release_scripts
+                    gate = ScriptGate(entry, folder, jobs, prefix, stack, handles, checkpoint, before_release)
+                    child.release_scripts = lambda: gate.poll(child)
                 entry["phase"] = "running"
                 yield child
                 if operation == "venv" and child.returncode == 0:
                     entry["phase"] = "verify_home"
                     verify_home(Path(args[0]), base)
         finally:
-            entry["launcher_stopped"] = entry.get("stopped")
-            if operation == "pytest" and jobs:
-                # An interrupted launcher may not yet have reported its real interpreter.
-                expected += len(list(folder.glob("*.pending")))
-            if jobs and "pid" in entry:
+            if "pid" in entry:
                 with children.defer_interrupt():
-                    started = time.monotonic()
                     try:
-                        confirmed = stopped_windows(jobs, handles, records, expected, entry)
-                    except OSError as exc:
-                        entry["stop_error"] = api_error(exc)
-                        confirmed = False
-                    entry["runtime_stop_seconds"] = round(time.monotonic() - started, 3)
-                    entry["stopped"] = confirmed and entry.get("stopped", False)
+                        finish_python(entry, jobs, handles, expected, gate)
+                    except (OSError, ValueError, KeyError, TypeError, Failure) as exc:
+                        entry.update(stop_error=api_error(exc), stopped=False, runtime_problem="observation")
 
 
 def probe(python, cwd, env, entry, checkpoint, folder, *, before_release, mode="normal", ready=None,
