@@ -1,4 +1,4 @@
-"""Fail fast on real Python and bundled pip before the rest of Windows acceptance."""
+"""Windows acceptance with independent preflight and PowerShell checks."""
 import argparse
 import sys
 import unittest
@@ -6,6 +6,10 @@ from pathlib import Path
 
 PROBE = "test_dependencies.ActualPython.test_python_normal"
 SEED = "test_dependencies.ActualPython.test_bundled_pip_only_in_new_venv"
+POWERSHELL = (
+    "test_inquiry.InquiryTests.test_windows_ps1",
+    "test_python_setup.ProjectVenvTests.test_windows_ps1_reuses_same_root_selection_as_cmd",
+)
 
 
 def cases(suite):
@@ -16,10 +20,13 @@ def cases(suite):
             yield item
 
 
-def check(suite, expected, runner, *, preflight_only=False):
+def check(suite, expected, runner, *, preflight_only=False, powershell_only=False):
     tests = list(cases(suite))
     by_id = {test.id(): test for test in tests}
-    first = (PROBE, SEED) if preflight_only or expected is not None else (PROBE,)
+    if powershell_only:
+        first = POWERSHELL
+    else:
+        first = (PROBE, SEED) if preflight_only or expected is not None else (PROBE,)
     if (not all(name in by_id for name in first) or len(by_id) != len(tests)
             or (expected is not None and len(tests) != expected)):
         print(f"試験一覧不一致  先行の欠落・重複または件数不一致  全 {len(tests)} 件  期待 {expected}", flush=True)
@@ -46,8 +53,10 @@ if __name__ == "__main__":
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--probe-only", action="store_true")
     mode.add_argument("--preflight-only", action="store_true")
+    mode.add_argument("--powershell-only", action="store_true")
     mode.add_argument("--expected", type=int)
     options = parser.parse_args()
     suite = unittest.defaultTestLoader.discover(str(Path(__file__).resolve().parent))
     sys.exit(0 if check(suite, options.expected, unittest.TextTestRunner(verbosity=2),
-                        preflight_only=options.preflight_only) else 1)
+                        preflight_only=options.preflight_only,
+                        powershell_only=options.powershell_only) else 1)
