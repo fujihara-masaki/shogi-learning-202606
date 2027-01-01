@@ -1,4 +1,4 @@
-"""AT2a/AT2b: prepare only. Never issue a review or execute the checked-out application."""
+"""One exclusive run from reservation through preparation, optional common tests and publication."""
 import json
 import os
 import secrets
@@ -9,6 +9,7 @@ from datetime import UTC, datetime
 
 import github_read as github
 import dependencies as deps
+import common as common4
 import resolution
 import inquiry
 import locations
@@ -21,8 +22,7 @@ UNTESTED = "対象アプリの試験未実施・受入未判定"
 STAGES = ("承認・全差分", "領域確認", "独立 clone", "両先端取得・差分照合", "承認版展開", "初期検査", "最終照合")
 
 
-class RecordingError(Exception):
-    pass
+RecordingError = common4.RecordingError
 
 
 def encode(data):
@@ -30,13 +30,16 @@ def encode(data):
 
 
 def report(data):
+    status = common4.STATUS if data["mode"] == resolution.COMMON else "  " + UNTESTED
     lines = [
         f"#{data['pr']}  pr-head  {data['mode']}  実行ID {data['id']}  終了{data['exit_code']}",
-        f"{data['decision']}  {UNTESTED}",
+        f"{data['decision']}{status}",
         f"承認 {data['approval']}  レビューID {data['review_id'] or 'なし'}  追加承認0回",
         f"停止 {data['stop']}  記録 {data['recording']}  所要 {data['elapsed_seconds']} 秒",
         f"工程 {data['stage']}  理由  {data['reason']}", f"次の操作  {data['next']}",
     ]
+    if data["mode"] == resolution.COMMON:
+        lines.extend(common4.summary(data))
     for key, label in (("expected", "承認版"), ("local", "取得版")):
         version = data.get(key)
         if version:
@@ -51,6 +54,8 @@ def report(data):
         lines.append(f"コピー領域  {data['work']}  容量 {data['local'].get('bytes', '不明')} bytes")
     if "dependencies" in data:
         for stage, detail in data["stages"].items():
+            if stage in common4.STAGES:
+                continue
             lines.append(f"{stage}  {detail['state']}  終了{detail.get('exit_code', '―')}  "
                          f"{detail.get('seconds', '―')} 秒  ディスク使用増減 {detail.get('used_delta', '―')} bytes  "
                          f"{detail.get('reason', '')}")
@@ -82,7 +87,7 @@ def report(data):
 
 
 class Run:
-    def __init__(self, root, pr, *, dependencies=False):
+    def __init__(self, root, pr, *, dependencies=False, common=False):
         self.start = time.monotonic()
         self.root = root
         self.pr = pr
@@ -97,10 +102,21 @@ class Run:
             "acceptance": "未判定", "approval": "判定不能", "review_id": None,
             "stop": "起動なし", "children": [], "objects": {}, "local": {}, "observations": [],
         }
-        if dependencies:
+        if dependencies or common:
             self.data.update(mode=resolution.MODE, started_ns=time.time_ns(), dependencies={})
             self.data["stages"] = {name: {"state": "未実施"} for name in
                                    (*STAGES[:-1], *deps.STAGES, STAGES[-1])}
+        self.trees = {} if common else None
+        self.tests = None
+        if common:
+            self.data.update(mode=resolution.COMMON, latest="最新性判定不能", issues=[],
+                             first_failure=None, previous_run=None, e2e="未実施", common5="未完了",
+                             additional="未実施", w="未実施・AT3 対象", manual="未実施", os=os.name)
+            stages = self.data["stages"]
+            final = stages.pop(STAGES[-1])
+            stages["依存実体照合"] = {"state": "未実施"}
+            stages.update({name: {"state": "未実施"} for name in common4.STAGES})
+            stages[STAGES[-1]] = final
         self.history = []
         self.owner_key = None
         self.owner = None
@@ -193,7 +209,10 @@ class Run:
         detail.update(started=reviews.utc_now(), state="進行中")
         try:
             if "dependencies" in self.data:
-                detail["free_before"] = shutil.disk_usage(self.directory).free
+                try:
+                    detail["free_before"] = shutil.disk_usage(self.directory).free
+                except OSError:
+                    raise RecordingError from None
             self.checkpoint()
             yield
             detail.update(state="完了", exit_code=0)
@@ -213,6 +232,8 @@ class Run:
                     detail["used_delta"] = detail["free_before"] - detail["free_after"]
                 except OSError:
                     detail["used_delta"] = None
+                    self.data["record_error"] = True
+                    common4.issue(self.data, "空き容量の記録失敗")
                     if detail["state"] == "完了":
                         detail.update(state="中止", exit_code=7)
                         raise RecordingError from None
@@ -223,15 +244,20 @@ class Run:
 
     def observe(self, *, first=False, after_failure=False):
         history = []
-        result = inquiry.inquire(self.pr, self.root, history)
+        result = inquiry.inquire(self.pr, self.root, history, trees=self.trees)
         obs = {k: result[k] for k in ("snapshot", "observed_update", "tree", "review_id",
                                      "approval", "query_ok", "differences") if k in result}
         obs.update(at=reviews.utc_now(), stage="停止時" if after_failure else self.data["stage"])
+        if not first and result.get("files") is not None and result["files"] != self.data["files"]:
+            obs["files_changed"] = True
         self.data["observations"].append(obs)
         self.data["approval"] = result["approval"]
         if first:
             self.data.update(review_id=result["review_id"], files=result["files"],
                              scope=result["plan"]["scope"])
+            if self.trees is not None:
+                self.data["selection"] = {k: result["plan"][k] for k in
+                                          ("basis", "unregistered", "matched", "additional", "manual", "w")}
             if history:
                 self.data["expected"] = history[0]["target"]
         if not result["query_ok"] or result["approval"] != "有効":
@@ -243,6 +269,8 @@ class Run:
                 and snapshot["kind"] == "pr-head" and result["files"] is not None
                 and history and reviews.ISSUED.fullmatch(history[0]["review_id"])
                 and "prepare" in history[0]["scope"]["permissions"], "準備許可を確認できません", 2)
+        if self.trees is not None:
+            common4.authorize(history[0]["scope"])
         if first:
             self.owner = reviews.current_user()
             self.history = history
@@ -254,6 +282,8 @@ class Run:
             self.data["approval"] = "再照合が必要"
             raise Failure("照合中に版・差分・承認履歴が変化", 2)
         self.check_history()
+        if self.trees is not None and not after_failure:
+            self.data["execution_allowed"] = True
 
     def execute(self):
         with self.stage(STAGES[0]):
@@ -277,7 +307,14 @@ class Run:
         if "dependencies" in self.data:
             installer = deps.Install(copy)
             installer.execute()
+            if self.trees is not None:
+                self.tests = common4.Tests(installer)
+                self.tests.execute()
         with self.stage(STAGES[6]):
+            if self.tests:
+                # Verify installed tools before the last remote snapshot so
+                # that no package command runs after it.
+                installer.verify()
             self.observe()
             if not installer:
                 copy.verify(target)
@@ -286,13 +323,16 @@ class Run:
             try:
                 current = github.pull(self.pr)
             except github.Unavailable as exc:
+                self.data["final_unavailable"] = True
                 raise Failure(f"確定前の PR 再取得失敗 {exc}", 2) from None
             self.data["final_snapshot"] = current
             require(current == self.data["observations"][0]["snapshot"], "確定前に PR が更新", 2)
             self.check_history()
             # The copy could have changed during the last request. End with
             # one local verification; later consumers must recheck before use.
-            if installer:
+            if self.tests:
+                self.tests.verify()
+            elif installer:
                 installer.verify()
             else:
                 copy.verify(target)
@@ -301,6 +341,14 @@ class Run:
 
     def finish(self, code, reason):
         data = self.data
+        if code:
+            common4.cause(data, code, reason)
+            if self.ready and self.trees is not None:
+                try:
+                    self.checkpoint()
+                except RecordingError:
+                    data["record_error"] = True
+                    common4.issue(data, "初因の台帳保存失敗")
         work = self.root / "work" / data["id"]
         if work in self.objects:
             data["work"] = work.relative_to(self.root).as_posix()
@@ -315,6 +363,7 @@ class Run:
         if code == 6 or any(not entry.get("stopped") for entry in launched):
             code = 6
             data["stop"] = "停止未完了"
+            common4.issue(data, "停止未完了")
         elif launched:
             data["stop"] = "終了確認済み"
         if code and self.history:
@@ -323,6 +372,21 @@ class Run:
                 data["latest"] = "停止時に版・承認一致"
             except (Failure, reviews.Stale, OSError, ValueError, KeyboardInterrupt):
                 data["latest"] = "版・承認の最新性判定不能"
+            if self.trees is not None:
+                common4.freshness(data)
+                if self.tests and code != 6:
+                    try:
+                        name = data["stage"]
+                        detail = data["stages"].get(name, {})
+                        generated = name if detail.get("stopped") and "generated" not in detail else None
+                        self.tests.verify(after=generated)
+                    except (Failure, OSError, ValueError, reviews.Stale, RecordingError, KeyboardInterrupt) as exc:
+                        common4.issue(data, "停止時のコピー・保護先・証拠を照合できません")
+                        if isinstance(exc, RecordingError):
+                            data["record_error"] = True
+                            code = 7
+                        if any("pid" in c and not c.get("stopped") for c in data["children"]):
+                            code, data["stop"] = 6, "停止未完了"
         if self.marker_id and code != 6:
             try:
                 storage.area(self.root)
@@ -331,6 +395,7 @@ class Run:
                 self.marker.rmdir()
                 self.marker_id = None
             except (OSError, ValueError):
+                common4.issue(data, "排他記録の解除失敗")
                 code, reason = 7, reason or "排他記録の解除失敗"
         if not code:
             try:
@@ -343,7 +408,15 @@ class Run:
             try:
                 data["free_final"] = shutil.disk_usage(self.directory).free
             except OSError:
-                code, reason = code or 7, reason or "空き容量確認失敗"
+                common4.issue(data, "空き容量確認失敗")
+                code, reason = 6 if code == 6 else 7, reason or "空き容量確認失敗"
+        if code:
+            common4.cause(data, code, reason)
+        if self.trees is not None:
+            if data.get("record_error") and code != 6:
+                code = 7
+            if data["first_failure"]:
+                reason = data["first_failure"]["reason"]
         for detail in data["stages"].values():
             if detail["state"] in ("中止", "未実施"):
                 detail["reason"] = reason
@@ -356,6 +429,8 @@ class Run:
                 0: "証拠を確認し、コピーを保管。後続の依存導入・試験は未実施",
                 2: data.get("hint", "履歴・版・全差分を -PlanOnly で再確認"),
                 3: "Git・容量・作業先を確認。領域の登録は -SetupFolders。再準備は新規 ID",
+                4: "失敗した試験のログを確認し、新規 ID で全件を再試験",
+                8: "件数・スキップ・必須証拠を確認し、新規 ID で全件を再試験",
                 5: "停止状態と履歴を確認してから新規 ID で再準備",
                 6: "整理・再実行を保留。残存と台帳を照合し他のプロセスには触れない",
                 7: "権限・空き容量・台帳を確認。未確定の結果は使用しない",
@@ -363,30 +438,48 @@ class Run:
             complete = COMPLETE
             if "dependencies" in data:
                 complete = resolution.FINISHED
-                resolution.finalize_comparison(data["dependencies"], code == 0)
+                resolution.finalize_comparison(data["dependencies"], code == 0 or (
+                    data["dependencies"].get("verified") and code not in (6, 7)))
                 if not code:
                     next_step = "コピー・依存と証拠を保管。試験・受入判定は未実施"
                 elif code in (2, 3, 6):
                     next_step += "。依存ファイル・配布元・容量・Python の Job 所属と停止を確認"
-            data.update(exit_code=code, decision={0: complete, 2: "保留", 5: "中断"}.get(code, "準備失敗"),
+            if self.trees is not None:
+                complete = resolution.SUCCESS
+                if not code:
+                    next_step = "コピーと証拠を保管し本人確認。E2E は AT2d で実施"
+                else:
+                    common4.cause(data, code, reason)
+            data.update(exit_code=code, decision={0: complete, 2: "保留", 5: "中断", 4: "試験失敗",
+                        6: "停止未完了", 7: "記録不備", 8: "必須項目未完了"}.get(code, "準備失敗"),
                         reason=reason or "承認・取得版・全差分・作業先が一致", next=next_step,
                         finished=reviews.utc_now(), elapsed_seconds=round(time.monotonic() - self.start, 3),
-                        recording="未確定・保存失敗" if attempt or code == 7 else "確定")
+                        recording="未確定・保存失敗" if attempt or code == 7 or data.get("record_error") else "確定")
             text = report(data)
             try:
                 self.evidence()
-                locations.write(self.directory / "result.md",
-                                "".join("    " + line + "\n" for line in text.splitlines()))
+                markdown = "".join("    " + line + "\n" for line in text.splitlines())
+                locations.write(self.directory / "result.md", markdown)
                 locations.write(self.directory / "result.json", encode(data))
                 if not code:
                     try:
                         self.check_history()
+                        if self.tests:
+                            self.tests.check_logs()
                     except reviews.Stale:
                         data.update(approval="再照合が必要", latest="判定不能")
                         return self.publish(2, "結果保存中に本人・承認履歴・保存状態が変化")
                 self.checkpoint()  # commit marker: the pair alone never proves completion
+                for filename, content in (("result.md", markdown), ("result.json", encode(data)),
+                                          ("ledger.json", encode(data))):
+                    path = self.directory / filename
+                    storage.validate(path, directory=False)
+                    if path.read_bytes() != content.encode("utf-8"):
+                        raise RecordingError
                 break
             except (OSError, ValueError, RecordingError):
+                data["record_error"] = True
+                common4.issue(data, "台帳・結果保存または読戻し失敗")
                 code = 6 if code == 6 else 7
                 reason = reason or "台帳・結果保存失敗"
         else:
@@ -397,12 +490,14 @@ class Run:
             except RecordingError:
                 pass
         print(text)
+        if data["recording"] != "確定":
+            print("未確定。保全先の各ファイルを確認してください。")
         print(f"記録先  {self.directory}  (ledger.json / result.md / result.json)")
         return code
 
 
-def prepare(root, pr, *, dependencies=False):
-    run = Run(root, pr, dependencies=dependencies)
+def prepare(root, pr, *, dependencies=False, common=False):
+    run = Run(root, pr, dependencies=dependencies, common=common)
     try:
         with locations.exclusive() as key:
             run.owner_key = key

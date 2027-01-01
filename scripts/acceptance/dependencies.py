@@ -144,6 +144,8 @@ class Install:
         self.info.update(policy=res.POLICY, inputs=res.INPUTS)
         res.inputs(self.repo)
         self.prior = res.previous(self.run)
+        if self.prior and self.data["mode"] == res.COMMON:
+            self.data["previous_run"] = self.prior[1]
         self.info["free_before"] = free(self.copy.work, SPACE)
         self.node, self.npm = node_tools()
         for folder in (self.tmp, self.logs):
@@ -244,7 +246,8 @@ class Install:
         self.check_npm()
 
     def check_npm(self):
-        self.actual["npm"] = res.installed_npm(self.front, self.planned["npm"])
+        self.actual["npm"] = res.installed_npm(
+            self.front, self.planned["npm"], getattr(self, "caches", ()))
         require(res.browser_info(self.front) == BROWSER, "ブラウザ版不一致", 2)
         self.cli = self.front / "node_modules/playwright/cli.js"
         storage.validate(self.cli, directory=False)

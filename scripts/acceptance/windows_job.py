@@ -100,11 +100,12 @@ class Job:
         check(kernel.CloseHandle(self.handle), "CloseHandle")
 
 
-def join_runtime(name):
+def join_runtime(name, *, inherited=False):
     """Called by the real interpreter, before site initialization or pip."""
-    job = HANDLE(check(kernel.OpenJobObjectW(1, False, name), "OpenJobObjectW"))  # ASSIGN_PROCESS
+    job = HANDLE(check(kernel.OpenJobObjectW(5 if inherited else 1, False, name), "OpenJobObjectW"))  # ASSIGN_PROCESS
     try:
-        check(kernel.AssignProcessToJobObject(job, HANDLE(-1)), "AssignProcessToJobObject")
+        if not inherited or not member(HANDLE(-1), job):
+            check(kernel.AssignProcessToJobObject(job, HANDLE(-1)), "AssignProcessToJobObject")
         return created(HANDLE(-1))
     finally:
         kernel.CloseHandle(job)
@@ -146,3 +147,59 @@ def listener_pids(port):
                     owners.append(owner)
             return owners
     check(False, "GetExtendedTcpTable", status=status)
+
+
+class Members:
+    """Pin observed descendants. Job accounting also covers short-lived workers."""
+    def __init__(self, job, entry):
+        self.job = job
+        self.entry = entry
+        self.handles = {}
+        entry["members"] = []
+
+    def sample(self):
+        # JobObjectBasicProcessIdList, followed by pointer-sized process IDs.
+        class Pids(c.Structure):
+            _fields_ = [("assigned", DWORD), ("count", DWORD), ("pids", c.c_size_t * 1024)]
+        listing = Pids()
+        check(kernel.QueryInformationJobObject(self.job, 3, c.byref(listing), c.sizeof(listing), None),
+              "QueryInformationJobObject")
+        for pid in listing.pids[:listing.count]:
+            if pid in self.handles:
+                continue
+            try:
+                handle = observe(pid)
+            except OSError as exc:
+                if exc.winerror == 87:  # already exited
+                    continue
+                raise
+            try:
+                if not member(handle, self.job) or exited(handle, 0):
+                    continue
+                image = c.create_unicode_buffer(32768)
+                size = DWORD(len(image))
+                if not kernel.QueryFullProcessImageNameW(handle, 0, image, c.byref(size)):
+                    if exited(handle, 0):
+                        continue
+                    check(False, "QueryFullProcessImageNameW")
+                item = dict(pid=pid, handle=handle.value, created_filetime=created(handle),
+                            executable=image.value.rsplit("\\", 1)[-1], in_job=True, stopped=False)
+                self.handles[pid] = handle
+                self.entry["members"].append(item)
+            finally:
+                if pid not in self.handles:
+                    kernel.CloseHandle(handle)
+
+    def finish(self):
+        try:
+            stats = (DWORD * 12)()
+            check(kernel.QueryInformationJobObject(self.job, 1, stats, c.sizeof(stats), None),
+                  "QueryInformationJobObject")
+            self.entry.update(job_processes=stats[9], job_active=stats[10])
+            for item in self.entry["members"]:
+                handle = self.handles[item["pid"]]
+                item["stopped"] = created(handle) == item["created_filetime"] and exited(handle, 0)
+            return not stats[10] and all(item["stopped"] for item in self.entry["members"])
+        finally:
+            for handle in self.handles.values():
+                kernel.CloseHandle(handle)

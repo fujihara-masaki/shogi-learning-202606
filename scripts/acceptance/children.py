@@ -1,4 +1,4 @@
-"""Small allowlisted child environment and bounded lifetime for preparation commands."""
+"""Allowlisted child environment and bounded lifetime for each managed command."""
 import os
 import signal
 import subprocess
@@ -92,9 +92,10 @@ def stop(child, job):
 
 
 @contextmanager
-def managed(argv, cwd, env, entry, checkpoint, *, output=subprocess.PIPE, errors=subprocess.DEVNULL):
+def managed(argv, cwd, env, entry, checkpoint, *, output=subprocess.PIPE, errors=subprocess.DEVNULL,
+            before_resume=None):
     """Record the child before resuming it on Windows. Always verify shutdown."""
-    job = child = None
+    job = child = members = None
     started = time.monotonic()
     try:
         with defer_interrupt():
@@ -104,26 +105,42 @@ def managed(argv, cwd, env, entry, checkpoint, *, output=subprocess.PIPE, errors
             child = subprocess.Popen(
                 argv, cwd=cwd, env=env, stdin=subprocess.PIPE, stdout=output,
                 stderr=errors, start_new_session=not job,
-                creationflags=0x00000004 if job else 0)  # CREATE_SUSPENDED
+                creationflags=0x00000204 if job else 0)  # CREATE_SUSPENDED | CREATE_NEW_PROCESS_GROUP
             entry.update(pid=child.pid, parent=os.getpid(), started=reviews.utc_now(),
                          stopped=False)
             entry.update(stamp(child))
             if job:
                 job.attach(child)
                 entry["job_handle"] = job.handle.value
+                entry["in_job"] = windows_job.member(windows_job.HANDLE(int(child._handle)), job.handle)
+                if not entry["in_job"] or windows_job.creation_time(child) != entry["created_filetime"]:
+                    raise OSError
+                if entry.get("test"):
+                    members = windows_job.Members(job.handle, entry)
+                    members.sample()
+                    child.sample_members = members.sample
             checkpoint()
+            if before_resume:
+                before_resume()
             if job:
                 windows_job.resume(child)
         yield child
     finally:
         with defer_interrupt():
+            stopping = time.monotonic()
             try:
                 if child:
                     entry["stopped"] = stop(child, job)
             except (OSError, subprocess.TimeoutExpired):
                 entry["stopped"] = False
             finally:
+                if members:
+                    try:
+                        entry["stopped"] = members.finish() and entry["stopped"]
+                    except OSError:
+                        entry["stopped"] = False
                 if child:
+                    entry["stop_seconds"] = round(time.monotonic() - stopping, 3)
                     entry.update(finished=reviews.utc_now(), exit_code=child.returncode,
                                  seconds=round(time.monotonic() - started, 3))
                     if child.stdout:

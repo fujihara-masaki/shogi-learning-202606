@@ -166,19 +166,49 @@ def check_site(target, empty):
     return packages
 
 
+def guard_scripts(folder):
+    """The backend CLI tests start further venv launchers via sys.executable.
+
+    Keep their cwd/arguments/streams. Even a Store runtime outside the launcher
+    job must join the real pytest job and wait for a separate release.
+    """
+    import itertools
+    sequence = itertools.count(1)
+
+    class ScriptProcess(subprocess.Popen):
+        def __init__(self, args, *positional, **kwargs):
+            if isinstance(args, (list, tuple)) and args and Path(args[0]) == Path(sys.executable):
+                if len(args) < 2 or not str(args[1]).endswith(".py"):
+                    raise RuntimeError("unsupported Python child")
+                role = next(sequence)
+                (folder / f"{role}.pending").touch(exist_ok=False)
+                args = [sys.executable, "-I", "-S", "-B", __file__, str(folder), str(role), "script",
+                        os.environ["AT_INTERPRETER_ROOT"], *args[1:]]
+            super().__init__(args, *positional, **kwargs)
+
+    subprocess.Popen = ScriptProcess
+
+
 def main(role):
     folder, _, operation, *args = sys.argv[1:]
     folder = Path(folder)
     if operation == "probe":
         diagnostic(role, "start")
-    source = check_runtime(role)
-    check_interpreter(role, operation, args)
+    from contextlib import redirect_stderr
+    from io import StringIO
+    # Do not mix management diagnostics with the application's captured CLI output.
+    with redirect_stderr(StringIO() if operation == "script" else sys.stderr):
+        source = check_runtime(role)
+        check_interpreter(role, operation, args)
     identity = {"pid": os.getpid(), "role": role}
     if os.name == "nt":
         sys.path.insert(0, str(Path(__file__).resolve().parent))
         from windows_job import join_runtime
         sys.path.pop(0)
-        identity["created_filetime"] = join_runtime(os.environ["AT_JOB"] + str(role))
+        if operation == "script":
+            identity["created_filetime"] = join_runtime(os.environ["AT_JOB"] + "0", inherited=True)
+        else:
+            identity["created_filetime"] = join_runtime(os.environ["AT_JOB"] + str(role))
         if operation == "probe":
             diagnostic(role, "joined")
     else:
@@ -212,7 +242,32 @@ def main(role):
                            stdout=subprocess.DEVNULL, stderr=sys.stderr, check=True, timeout=90)
         return
 
-    packages = check_site(Path(args.pop(0)), empty=operation == "seed")
+    target = Path(args.pop(0))
+    with redirect_stderr(StringIO() if operation == "script" else sys.stderr):
+        packages = check_site(target, empty=operation == "seed")
+    if operation == "pytest":
+        os.environ["AT_INTERPRETER_ROOT"] = str(target)
+        guard_scripts(folder)
+        # pytest's optional *current shortcuts are links into tmp_path.
+        # Keep the Windows no-link policy even on hosts with symlink rights.
+        scratch = Path(os.environ["TEMP"])
+
+        def avoid_shortcuts(event, args):
+            if event == "os.symlink":
+                dest = Path(os.fsdecode(args[1]))
+                if dest.is_relative_to(scratch) and dest.name.endswith("current"):
+                    raise PermissionError("temporary links disabled")
+
+        sys.addaudithook(avoid_shortcuts)
+        sys.path.insert(0, os.getcwd())
+        sys.argv = ["pytest", *args]
+        runpy.run_module("pytest", run_name="__main__", alter_sys=True)
+        return
+    if operation == "script":
+        sys.path.insert(0, str(Path(args[0]).resolve().parent))
+        sys.argv = args
+        runpy.run_path(args[0], run_name="__main__")
+        return
     if operation == "seed":
         # Use ensurepip's bundled wheel in this very process. No unguarded
         # ensurepip subprocess and no package installation in the manager.

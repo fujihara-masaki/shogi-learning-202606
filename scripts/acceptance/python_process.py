@@ -67,7 +67,7 @@ def verify_windows(item, job, launcher_job, stack):
 
     handle = win.observe(item["pid"])
     stack.callback(win.kernel.CloseHandle, handle)
-    item.update(in_job=win.member(handle, job.handle), job_handle=job.handle.value)
+    item.update(handle=handle.value, in_job=win.member(handle, job.handle), job_handle=job.handle.value)
     item["in_launcher_job"] = win.member(handle, win.HANDLE(launcher_job))
     item["observed_filetime"] = win.created(handle)
     require(item["in_job"] and item["created_filetime"] == item["observed_filetime"]
@@ -103,9 +103,10 @@ def stopped_windows(jobs, handles, records, expected, entry):
         except OSError as exc:
             entry["stop_error"] = api_error(exc)
             stopped = False
+    deadline = time.monotonic() + children.STOP_SECONDS
     for item, handle in zip(records, handles):
         try:
-            item["stopped"] = win.exited(handle, children.STOP_SECONDS * 1000)
+            item["stopped"] = win.exited(handle, max(0, int((deadline - time.monotonic()) * 1000)))
             if "port" in item:
                 item["released"] = item["pid"] not in win.listener_pids(item["port"])
                 stopped &= item["released"]
@@ -113,7 +114,6 @@ def stopped_windows(jobs, handles, records, expected, entry):
         except OSError as exc:
             entry["stop_error"] = api_error(exc)
             stopped = False
-    deadline = time.monotonic() + children.STOP_SECONDS
     while any(job.active() for job in jobs):
         if time.monotonic() >= deadline:
             return False
@@ -252,6 +252,22 @@ def _launch(python, operation, args, cwd, env, entry, checkpoint, folder, *, bef
                     if isinstance(exc, OSError):
                         entry["api_error"] = api_error(exc)
                     raise Failure(GUARD_ERROR) from None
+                if operation == "pytest":
+                    def release_scripts():
+                        role = len(records)
+                        if not (folder / str(role)).is_file():
+                            return
+                        item = wait_ready(child, folder, role)
+                        records.append(item)
+                        if jobs:
+                            handles.append(verify_windows(item, jobs[0], entry["job_handle"], stack))
+                        else:
+                            item["group"] = os.getpgid(item["pid"])
+                            require(item["group"] == child.pid, GUARD_ERROR)
+                        checkpoint()
+                        before_release()
+                        (folder / f"{role}.go").touch(exist_ok=False)
+                    child.release_scripts = release_scripts
                 entry["phase"] = "running"
                 yield child
                 if operation == "venv" and child.returncode == 0:
@@ -259,13 +275,18 @@ def _launch(python, operation, args, cwd, env, entry, checkpoint, folder, *, bef
                     verify_home(Path(args[0]), base)
         finally:
             entry["launcher_stopped"] = entry.get("stopped")
+            if operation == "pytest" and jobs:
+                # An interrupted launcher may not yet have reported its real interpreter.
+                expected += len(list(folder.glob("*.pending")))
             if jobs and "pid" in entry:
                 with children.defer_interrupt():
+                    started = time.monotonic()
                     try:
                         confirmed = stopped_windows(jobs, handles, records, expected, entry)
                     except OSError as exc:
                         entry["stop_error"] = api_error(exc)
                         confirmed = False
+                    entry["runtime_stop_seconds"] = round(time.monotonic() - started, 3)
                     entry["stopped"] = confirmed and entry.get("stopped", False)
 
 

@@ -1,6 +1,6 @@
-# PR の照会・一括承認・撤回と独立コピー・依存の準備
+# PR の照会・一括承認・撤回と独立コピー・依存の準備・共通4工程
 
-[受入試験自動化計画](pr-acceptance-automation-plan.md)の AT2b です。**`-PrepareOnly` は独立コピーと初期検査まで、`-PrepareDependencies` は新規コピーを作って依存の準備まで**進みます。 番号だけなら照会、`-ReviewAndRun` は承認の保存・再利用までです。いずれも対象アプリの試験は未実施、受入は未判定です。
+[受入試験自動化計画](pr-acceptance-automation-plan.md)の AT2c です。開発確認用の **`-RunCommon4` でのみ、承認版を新規準備して pytest → Vitest → lint → build を実行**します。**`-PrepareOnly` は独立コピーと初期検査まで、`-PrepareDependencies` は新規コピーを作って依存の準備まで**進みます。 番号だけなら照会、`-ReviewAndRun` は承認の保存・再利用までです。4工程の成功後も共通5工程は未完了、受入は未判定です。
 
 ## すぐ使う
 
@@ -24,6 +24,7 @@
 .\scripts\acceptance.cmd -SetupFolders
 .\scripts\acceptance.cmd -PR 123 -PrepareOnly
 .\scripts\acceptance.cmd -PR 123 -PrepareDependencies
+.\scripts\acceptance.cmd -PR 123 -RunCommon4
 ```
 
 `.cmd` は単独で動きます。Windows PowerShell 5.1 でスクリプトが許可されていれば `.cmd` を `.ps1` に置き換えられます。両方とも同じ起動処理と判定を使います。番号は半角の正の十進整数で、動作オプションの併用・重複はできません。`-Manual` は未実装です。
@@ -70,16 +71,18 @@ Move-Item -LiteralPath $setting -Destination "$setting.$([guid]::NewGuid().ToStr
 
 ### 照会・承認操作の結果と履歴
 
-端末と `%LOCALAPPDATA%\ShogiAT\runs\<照会ID>\result.md`、`result.json` に、照会の成否、操作・承認状態、レビュー ID、理由、次の操作を記録します。`query_ok` は照会の成否、`decision` は今回の操作です。追加比較だけが不能なら照会は保留のままでも、全差分確認による発行は成功し得ます。未確定の全差分は `null`、確定した0件は `[]` です。全モードで `execution_allowed=false`、`automatic_tests=false`、受入未判定です。
+端末と `%LOCALAPPDATA%\ShogiAT\runs\<照会ID>\result.md`、`result.json` に、照会の成否、操作・承認状態、レビュー ID、理由、次の操作を記録します。`query_ok` は照会の成否、`decision` は今回の操作です。追加比較だけが不能なら照会は保留のままでも、全差分確認による発行は成功し得ます。未確定の全差分は `null`、確定した0件は `[]` です。照会・承認・撤回と準備だけの操作では `execution_allowed=false`、`automatic_tests=false`、受入未判定です。
 
 | 終了 | 意味と次の操作 |
 | --- | --- |
-| 0 | 照会完了（未承認を含む）、発行・再利用・撤回成功、設定・実体確認成功、または指定した範囲の準備完了。閉鎖・マージ済みの照会では履歴を読みません |
+| 0 | 照会完了（未承認を含む）、発行・再利用・撤回成功、設定・実体確認成功、または指定した範囲の準備・試験完了。閉鎖・マージ済みの照会では履歴を読みません |
 | 2 | 入力不正・未実装、取得・比較・承認の保留、非対話、無回答・取消。表示された原因を確認します。閉鎖・マージ済みへの承認操作も 2 です |
 | 3 | 準備失敗（領域・容量・Git・初期状態を確認）、または Python の不足・不正・起動失敗。Python に問題があるときだけ明示指定と `-SetupPython` を確認します |
+| 4 | 共通4工程の試験失敗または試験の時間切れ。初因とログを確認します |
 | 5 | Ctrl+C などの中断。再操作前に `-PlanOnly` で状態を確認します |
 | 6 | 停止未完了。整理や再実行を止め、台帳と現在の状態を照合します |
 | 7 | 管理領域・保存・読戻し・結果記録の不備。保存先、権限、空き容量を確認します。結果だけの保存失敗時は最終行の確定状態・レビュー ID を確認します |
+| 8 | 必須自動項目未完了。0件・スキップ・集計・証拠を確認します |
 
 [承認履歴](../scripts/acceptance/reviews.py)は `ShogiAT\reviews\1267248811\<PR>\<head>\<review-id>.json` です。AT1a の `local-review-v1` を維持します。本人の Windows アカウント、UTC 秒単位の `approved_at` と `revoked_at`（未撤回は null）、固定比較 URL、次の全項目を記録します。任意の実行コマンドや実行パスは受け付けません。
 
@@ -170,7 +173,7 @@ try {
 
 `-PR 123 -PrepareDependencies` は毎回、新しい実行 ID で上記の初期検査から始めます。`-PrepareOnly` のコピーは流用しません。管理用 Python は従来の信頼済み venv を直接指定できます。Node と npm は PATH 上の同じ信頼済みの場所に置きます。Node は 20.19 以上の20系、22.13 以上の22系、24以上、npm は9以上です。初回の実機確認には Node 24 系を推奨します。
 
-**許可の境界**　`isolated-1` は独立 clone、PyPI、npm registry、Playwright 配布元と導入処理を含みます。AT2b ではそのうち [管理側で照合する3ファイル](../scripts/acceptance/resolution.py) が #96 マージ時の SHA-256 と一致する場合だけ続行します。要件や lock が変わる PR は一度保留します。変更内容を管理側でもレビューし、取得元・処理・許可範囲を広げる場合は準備条件を改版して再承認します。信頼できない PR は承認しないでください。Job は同じアカウントで実行する任意コードの隔離機能を持ちません。
+**許可の境界**　`isolated-1` は独立 clone、PyPI、npm registry、Playwright 配布元と導入処理を含みます。AT2b と AT2c ではそのうち [管理側で照合する3ファイル](../scripts/acceptance/resolution.py) が #96 マージ時の SHA-256 と一致する場合だけ続行します。要件や lock が変わる PR は一度保留します。変更内容を管理側でもレビューし、取得元・処理・許可範囲を広げる場合は準備条件を改版して再承認します。信頼できない PR は承認しないでください。Job は同じアカウントで実行する任意コードの隔離機能を持ちません。
 
 1. 準備中も本人、レビュー ID、`prepare`、版、PR 全差分、保護先、コピーの実体・内容を再照合します。TEMP、ホーム、npm キャッシュ、ブラウザ保存先を実行別に分けます。親の DB 設定、認証情報、Python・Node・Playwright の上書き値を渡しません。pip 設定とキャッシュは無効、npm の利用者・全体設定は専用の空ファイルです。コピー内の `.npmrc`、`pip.ini`、`npm-shrinkwrap.json` などは拒否します。
 2. 既存 venv を管理用に使い、隔離前に確定した基盤 Python からコピー内の `backend\.venv` を新規作成します。専用 venv の起動時には、[実行ファイルと設定の同一性](#実-python-の起動診断)を確認します。Windows では起動時の Job に加え、**実際の Python ごとに管理側が別の専用 Job を作ります**。管理側の小さなプログラムが site 初期化前に自分自身を登録し、管理側は PID、作成時刻と `IsProcessInJob` を照合します。各実体の起動を台帳に記録し、実行許可（`.go`）を渡す直前にも保護対象・本人・承認履歴を確認します。撤回や変更を検出した場合は許可せず、今回起動したプロセスを停止します。ランチャーの Job を継承しなかった場合も実体用の Job 所属が必須です。対象 venv の絶対パスで実 Python → 子 → 孫の順に動かし、孫のループバック待受の所有者と全実体の終了も確認します。失敗時は対象依存を入れません。
@@ -185,187 +188,189 @@ try {
 - 停止状態と記録の所属が確認できた AT2a・別 PR は、結果保存に失敗していても比較から外します。同じ PR の別版は台帳と結果、最初の有効な承認時の版を照合します。停止不明、対象を特定できない履歴、比較対象の破損・未確定、同じ版の配布物の入替えは保留します。
 - 保留時は表示された実行 ID の `runs` 配下の台帳・結果を保全します。停止確認後、同じ ID の確定済みの控えと照合し、破損した記録は控えから一式復旧します。停止や復旧元を確認できなければ再実行せず管理側に相談します。初回扱いにするための削除や書換えは行いません。
 
-**GitHub API の利用制限**　変更ファイル11件（1ページ）で版が変わらない固定応答では、同梱 pip 前の再照合により依存準備1回の要求数が45から49に増えました。認証なしでの再試行は制限にかかり得ます。AT2d までに、同一実行・同一 head SHA のコミットから取得した tree の再利用を検討します。PR の状態・両先端・全変更・本人・承認履歴の再照合を維持し、更新や取得不能で停止することを試験します。
+**GitHub API の利用制限**　変更11件（1ページ）、版不変、同一条件で承認済みの固定応答で、依存準備は49要求、4工程は50要求です。AT2c だけが実行内で同じ完全 head SHA の tree を再利用します。1版で tree 1回、PR 前後2回と全変更1ページを16組、確定前の PR 1回です。本人、承認履歴、PR 状態と両先端、全変更は毎回照合します。ページ増加・版変更・失敗後の照合で要求が増えます。制限時は保留し、解除後に再照会します。失敗後に取得できなければ初因を残し最新性を判定不能とします。
+
+### 開発確認用の共通4工程
+
+`-PR 123 -RunCommon4` を明示した場合だけ、独立コピー、依存準備、実体照合、下表、停止・最終照合・保存までを同じ新規実行 ID で行います。旧コピー、依存、DB、前回の部分合格は引き継ぎません。管理ツール・承認記録・実行定義はコピーの外にあります。既存の5工程のうち4工程を使うため、許可範囲と条件の版は同じです。事前に本人と有効なレビュー ID、`prepare` と `common`、4試験 ID、準備条件・定義・対応表を確認します。未承認・撤回・許可不足は準備前に終了2です。未登録要件や W の確認待ちだけでは止めません。
+
+| 順・作業先 | 実行内容と確認する証拠 |
+| --- | --- |
+| 1 backend | 専用 venv の絶対パスで実 Python の Job 登録後、作業先を検索パスの先頭にして `-m pytest` 相当。対象指定なし。CLI テストが呼ぶ Python スクリプトも実体を照合してから許可。JUnit XML の集計と各ケースを照合 |
+| 2 frontend | ローカルの `.\node_modules\.bin\vitest.cmd run --reporter=json`。非 watch、全件。JSON の各ケースと集計を照合 |
+| 3 frontend | `npm.cmd run lint -- --format json`。固定した `eslint .` の出力、検査ファイル数、エラーを確認 |
+| 4 frontend | `npm.cmd run build`。固定した `tsc -b && vite build` の終了、2件のビルド情報、Vite の出力と dist の HTML・参照資材を確認 |
+
+各試験コマンドの上限は暫定600秒。停止確認は5秒単位です。子環境は専用の TEMP・ホーム・キャッシュなどに限定し、両 DB・CORS・Vite・E2E・Python・Node・Playwright の親設定や認証情報を渡しません。pytest は fixture と一時 DB を使います。キャッシュは `work/<ID>/dependencies/pytest-cache` に置き、pytest の任意の `*current` リンクを抑止します。Vitest の `.vite/vitest/…/results.json` と `.vite-temp`、TypeScript の `.tmp/tsconfig.{app,node}.tsbuildinfo` は frontend/node_modules 内、build の出力は frontend/dist 内です。前の生成物の差替え、予定外のファイル・リンク、HEAD、tree、index、追跡・未追跡・無視ファイルを工程ごとに確認します。
+
+Windows ではサスペンド中に専用 Job に登録し、実 Python はランチャーと別に確認します。Node 系は観測したプロセスのハンドル、PID、作成時刻、所属、終了と、短命な子孫も含む Job の残存数を確認します。停止不明時は再試験も整理も保留します。Job と独立コピーは同一ユーザーで動く任意のコードを隔離するサンドボックスではありません。
 
 ### 結果と手動整理
 
-`runs\<実行ID>` の `result.md` と端末で、理由・次の操作・停止状態を確認します。`result.json` と最終 `ledger.json` が一致し、**記録 確定、終了0、独立コピー・初期検査完了または依存準備完了**のときだけ準備完了です。対象アプリの試験は未実施・受入未判定です。実行 ID、`review_id`、承認版 `expected`、実測版 `local`、API の再照合 `observations`、実体・所有確認 `objects` を照合できます。ファイルの欠落や不一致、未確定は成功に数えません。
+`runs\<実行ID>` の `result.md` と端末で初因、各工程、停止、最新性、次の操作を読みます。`result.json` と最終 `ledger.json` が一致し、読戻し成功・記録確定・終了0が必須です。準備だけの2モードは自動試験なしです。4工程の成功表示は **AT2c 4工程成功／Playwright E2E 未実施／共通5工程未完了／受入未判定** です。サーバー起動、W、手動確認、マージは行いません。
 
-- 失敗時は最初の理由を確認します。終了6、7、最初の原因の順で優先します。Ctrl+C や時間切れでは今回の子だけを停止します。`.preparing` が残った場合は前回の停止を確認できるまで再実行しません。ログの PID やポート番号だけで停止せず、別の待受には触れません。
-- **コピー・証拠の自動削除はありません。** 作業を戻すには準備を止め、照会と従来の手動準備に戻ります。失敗・中断時もまず証拠を保全し、他の作業やプロセスが使っていないことを確認します。停止が不明なら保留します。異常終了後の `.preparing` は前回の終了を確認してから別名で保管します。
-- 整理する場合は本人が台帳の実行 ID、`work` 直下の該当1件、所有者、実体、リンクや予期しない変更がないことを再確認し、不要になったそのコピーだけを手で整理します。`runs`、`reviews`、設定、管理用 venv、通常用・既存受入用、他の実行は残します。生の証拠はローカル限定です。共有内容は SHA、終了コード、件数、判定、個人情報を除いた理由に絞ります。
+- `first_failure` に工程・理由・判定・元の終了コード、`issues` に二次障害、`stages` に件数・skip・実行時間・子の終了コード・未実施理由、`children` にプロセス証跡を記録します。各工程の `logs/<工程>.stdout`、`.stderr` と `logs/pytest.xml` はローカル限定です。ログの PID・ポート番号だけで終了しません。
+- 終了0は要求範囲の正常終了、2は版・承認・取得等の保留、3は準備・起動失敗、4は試験失敗・試験の時間切れ、5は中断、6は停止未完了、7は記録不備、8は0件・必須スキップ・集計不能・証拠不足です。複合時は6 → 7 → 初因の順です。旧版や最新性判定不能の結果を最新合格に使いません。依存実体を照合済みで停止・記録が確定した AT2c は、試験失敗時も同一版の次回の依存比較に使えます。
+- 成功時も自動削除しません。`.preparing` が残った場合は実行 ID・所有・停止確認まで再実行と整理を保留します。本人が必要な証拠を保管し、リンク・残存・他の参照がないと確認した今回専用のコピーだけ手で整理します。`runs`、`reviews`、設定、管理用 venv、通常用・既存受入用、他の実行は保持します。
+- **個別実行へ戻す場合**は停止・証拠を確認し、[開発ガイド](development.md#開発テストコマンド)に従い、同じ承認版を新規に隔離して専用依存を導入します。通常環境からの設定を引き継がない専用端末で、表の順に backend で `.\.venv\Scripts\python.exe -m pytest`、frontend で `.\node_modules\.bin\vitest.cmd run` → `npm.cmd run lint` → `npm.cmd run build` を個別に実行します。各回直後に `$LASTEXITCODE` と件数・スキップ・出力を控え、異常なら停止します。通常の DB、管理用 venv、前回のコピーを使用せず、個別結果を自動実行の成功と合算しません。
 
 ## Windows 11 受入手順
 
-Windows 11 の一般権限で Windows PowerShell 5.1 を使います。信頼済みプロジェクトのルートで開き、PR 番号と PR 本文の最終 head を指定します。各回は同じウィンドウで番号順に貼り付け、各段階の `OK` を確認します。エラー・スキップ・件数不一致があればそこで停止します。PS1 の取得、実行ポリシーや通常設定の変更、実 PR の承認は不要です。
+一般権限の **Windows PowerShell 5.1** を使います。既存の信頼済みプロジェクトのルートで開きます。以下は本人確認用で、実 PR の承認・撤回や通常保存先の設定は行いません。既存ツリーの切替、activate、実行ポリシーや ACL の変更は不要です。固定した head の管理コードとアプリの差分・依存・取得先を確認してから進めてください。
 
-既存の管理用 `backend\.venv`（Store 版 Python 3.12.10、同梱 pip 25.0.1）、Git for Windows、Node.js 24 系と npm、固定 NTFS ドライブの TEMP に空き4 GiB 以上が必要です。既存の作業ツリーは切り替えません。
+- #97 最終 head で本人確認済みの Store 版 Python 3.12.10 ベースの既存 `backend\.venv\Scripts\python.exe`（同梱 pip 25.0.1）、Git for Windows、Node.js 24 系と同じ場所の npm.cmd が必要です。前回の実測は Node 24.15.0、npm 11.12.1 です。
+- TEMP は固定 NTFS、開始時に **8 GiB 以上**を目安に確保します。B と C は別々の依存とコピーを保全します。HTTPS で github.com、B の全件成功後は pypi.org、files.pythonhosted.org、registry.npmjs.org、cdn.playwright.dev と公式転送先に接続します。実 API や学習 DB は使いません。目安は A が数分、B が10〜30分、C が10〜30分です。#97 の依存準備だけで233.25秒かかりました。通信・ディスク・ACL 検査で変動します。
+- **A** は次のブロックで A を選び、先行2件で停止。**B** は A 合格後に新しいウィンドウで同じブロックをもう一度貼り、B を選びます。同じ head を新規取得し、全件成功の時だけ AT2a → AT2b を実施します。**C** は B 完了後、同じ B のウィンドウで次の C 用ブロックを実行します。失敗後に途中から継ぎ足しません。
 
-- **A** は新しいウィンドウで **1 → 2 → 2.5 → 3 → 4A**。GitHub からの対象版取得後に、実 Python の親・子・孫、次に同梱 pip を各1件実行します。外部依存の取得と練習は行いません。
-- **B** は A 合格後、別の新しいウィンドウで **1 → 2 → 2.5 → 3 → 4B**。新規フォルダーに同じ head を再取得します。先行2件を含む183件で、A の結果は加算しません。実取得には PyPI、files.pythonhosted.org、registry.npmjs.org、cdn.playwright.dev と転送先への HTTPS 通信が必要です。
-
-**1　実行環境と対象版**
+### A と B の共通ブロック
 
 ```powershell
-$at97 = @{ Step = 0 }
+$at2c = @{ Done = $false }
 & {
     $ErrorActionPreference = 'Stop'
     if ($PSVersionTable.PSVersion.ToString(2) -ne '5.1') { throw 'Windows PowerShell 5.1 が必要です' }
-    $at97.Ref = 'refs/pull/' + (Read-Host 'PR 番号') + '/head'
-    $at97.Sha = Read-Host '最終 head（40桁）'
-    if ($at97.Ref -notmatch '^refs/pull/[1-9][0-9]*/head$' -or $at97.Sha -cnotmatch '^[0-9a-f]{40}$') { throw '番号・SHA 不正' }
-    $at97.Env = Get-ChildItem Env: | Sort-Object Name
-    $at97.Here = (Get-Location).Path
-    $at97.Py = (Get-Item -LiteralPath '.\backend\.venv\Scripts\python.exe').FullName
-    $check = "import sys,ensurepip; print(sys.version,ensurepip.version()); sys.exit(sys.version_info[:3] != (3,12,10) or ensurepip.version() != '25.0.1')"
-    & ($at97.Py) -I -S -B -c $check
-    if ($LASTEXITCODE) { throw 'Python 3.12.10・同梱 pip 25.0.1 を確認してください' }
+    $id = [Security.Principal.WindowsIdentity]::GetCurrent()
+    $who = [Security.Principal.WindowsPrincipal]::new($id)
+    if ($who.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) { throw '一般権限で実行' }
+    $phase = Read-Host '先行だけ A ／ A 合格後の新しいウィンドウで B'
+    if ($phase -cne 'A' -and $phase -cne 'B') { throw 'A または B を指定' }
+    $pr = Read-Host 'PR 番号'
+    $sha = Read-Host '最終 head（40桁）'
+    $total = 239
+    if ($pr -notmatch '^[1-9][0-9]*$' -or $sha -cnotmatch '^[0-9a-f]{40}$') { throw '番号・SHA 不正' }
+    $ref = "refs/pull/$pr/head"
+    $repo = 'https://github.com/fujihara-masaki/shogi-learning-202606.git'
+    $before = Get-ChildItem Env: | Sort-Object Name
+    $here = (Get-Location).Path
+    $py = (Get-Item -LiteralPath '.\backend\.venv\Scripts\python.exe').FullName
+    $check = "import sys,ensurepip; print(sys.version,ensurepip.version()); sys.exit(sys.version_info[:3] != (3,12,10) or ensurepip.version() != '25.0.1' or sys.prefix == sys.base_prefix)"
+    & $py -I -S -B -c ("import site; site.main(); " + $check)
+    if ($LASTEXITCODE) { throw '既存 venv と同梱 pip を確認' }
+    git.exe --version
+    if ($LASTEXITCODE) { throw 'Git を確認' }
     $node = node.exe --version
-    if ($LASTEXITCODE -or $node -notmatch '^v24\.') { throw 'Node.js 24 系が必要です' }
-    Get-Command -Name @('git.exe','npm.cmd') -CommandType Application | Out-Null
-    $at97.Step = 1
-    "1 OK  $node"
-}
-```
-
-**2　専用フォルダーの作成と ACL 確認**
-
-```powershell
-& {
-    $ErrorActionPreference = 'Stop'
-    if ($at97.Step -ne 1) { throw '手順1を確認してください' }
+    if ($LASTEXITCODE -or $node -notmatch '^v24\.') { throw 'Node.js 24 系を確認' }
+    $npm = npm.cmd --version
+    if ($LASTEXITCODE -or [version]$npm -lt [version]'9.0') { throw 'npm を確認' }
+    "Node $node npm $npm"
     $drive = [IO.DriveInfo]::new([IO.Path]::GetPathRoot($env:TEMP))
     if ($drive.DriveFormat -ne 'NTFS' -or $drive.DriveType -ne 'Fixed' -or
-        $drive.AvailableFreeSpace -lt 4294967296) { throw 'TEMP の種類・空き容量を確認してください' }
-    $code = @'
-import base64, pathlib, sys, tempfile
-folder = pathlib.Path(tempfile.mkdtemp(prefix='AT2b-', dir=sys.argv[1])).resolve(strict=True)
-print(base64.b64encode(str(folder).encode('utf-8')).decode('ascii'))
-'@
-    $s = & ($at97.Py) -I -S -B -c $code $env:TEMP
-    if ($LASTEXITCODE -or !$s) { throw '専用フォルダー作成失敗' }
-    $d = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($s))
-    $acl = Get-Acl -LiteralPath $d
-    $sid = [Security.Principal.SecurityIdentifier]
-    $me = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
-    if (!$acl.AreAccessRulesProtected -or $acl.GetOwner($sid).Value -ne $me) { throw '継承・所有者不一致' }
-    if ((Get-Item -LiteralPath $d).Attributes -band [IO.FileAttributes]::ReparsePoint) { throw '再解析ポイント' }
-    foreach ($r in $acl.GetAccessRules($true,$true,$sid)) {
-        if ($r.IdentityReference.Value -notin @($me,'S-1-5-18','S-1-5-32-544','S-1-3-4')) { throw '想定外の ACL' }
-    }
-    $at97.Dir = $d
-    $at97.Step = 2
-    "2 OK  確認先（ローカル限定） $d"
-}
-```
-
-**2.5　Git 初期化前の確認**
-
-```powershell
-& {
-    $ErrorActionPreference = 'Stop'
-    if ($at97.Step -ne 2) { throw '手順2を確認してください' }
-    if (@(Get-ChildItem -LiteralPath $at97.Dir -Force).Count) { throw '確認先が空ではありません' }
-    $names = 'GIT_DIR','GIT_WORK_TREE','GIT_COMMON_DIR','GIT_INDEX_FILE',
-             'GIT_OBJECT_DIRECTORY','GIT_ALTERNATE_OBJECT_DIRECTORIES'
-    foreach ($name in $names) {
+        $drive.AvailableFreeSpace -lt 8589934592) { throw 'TEMP は固定 NTFS、空き 8 GiB 以上' }
+    foreach ($name in 'GIT_DIR','GIT_WORK_TREE','GIT_COMMON_DIR','GIT_INDEX_FILE',
+                      'GIT_OBJECT_DIRECTORY','GIT_ALTERNATE_OBJECT_DIRECTORIES') {
         if ($null -ne [Environment]::GetEnvironmentVariable($name)) { throw "$name 設定あり。中止" }
     }
-    $at97.Step = 25
-    '2.5 OK  空フォルダー・Git 環境変数6件を確認'
-}
-```
-
-**3　PR の取得と固定資材の照合**
-
-```powershell
-& {
-    $ErrorActionPreference = 'Stop'
-    if ($at97.Step -ne 25) { throw '手順2.5を確認してください' }
-    $at97.Step = 0
-    $d = $at97.Dir
-    $repo = 'https://github.com/fujihara-masaki/shogi-learning-202606.git'
+    $code = @'
+import base64, pathlib, sys, tempfile, stat
+parent = pathlib.Path(sys.argv[1])
+for p in (*parent.parents, parent):
+    if p.lstat().st_file_attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT:
+        sys.exit('TEMP reparse point')
+folder = pathlib.Path(tempfile.mkdtemp(prefix='AT2c-', dir=parent))
+print(base64.b64encode(str(folder).encode('utf-8')).decode('ascii'))
+'@
+    $s = & $py -I -S -B -c $code $env:TEMP
+    if ($LASTEXITCODE -or !$s) { throw '新規フォルダー作成失敗' }
+    $d = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($s))
+    "確認先（ローカル限定） $d"
+    $acl = Get-Acl -LiteralPath $d
+    $sid = [Security.Principal.SecurityIdentifier]
+    $me = $id.User.Value
+    if (!$acl.AreAccessRulesProtected -or $acl.GetOwner($sid).Value -ne $me) { throw '継承・所有者不一致' }
+    if ((Get-Item -LiteralPath $d).Attributes -band [IO.FileAttributes]::ReparsePoint) { throw '再解析ポイント' }
+    foreach ($rule in $acl.GetAccessRules($true,$true,$sid)) {
+        if ($rule.IdentityReference.Value -notin @($me,'S-1-5-18','S-1-5-32-544','S-1-3-4')) { throw '想定外の ACL' }
+    }
+    if (@(Get-ChildItem -LiteralPath $d -Force).Count) { throw '空フォルダーが必要です' }
     git.exe -C $d init -q '--template='
     if ($LASTEXITCODE) { throw 'Git 初期化失敗' }
-    git.exe -C $d fetch '--depth=1' '--no-tags' '--no-recurse-submodules' $repo $at97.Ref
+    git.exe -C $d fetch '--depth=1' '--no-tags' '--no-recurse-submodules' $repo $ref
     if ($LASTEXITCODE) { throw 'PR 取得失敗' }
     $rev = git.exe -C $d rev-parse --verify FETCH_HEAD
-    if ($LASTEXITCODE -or $rev -cne $at97.Sha) { throw '最終 head 不一致' }
-    $tip = git.exe ls-remote --exit-code $repo $at97.Ref
+    if ($LASTEXITCODE -or $rev -cne $sha) { throw '最終 head 不一致' }
+    $tip = git.exe ls-remote --exit-code $repo $ref
     if ($LASTEXITCODE -or ($tip -split '\s+')[0] -cne $rev) { throw 'PR 更新を検出' }
-    $files = 'scripts','tests/acceptance','backend/requirements.txt','frontend/package.json','frontend/package-lock.json'
-    git.exe -C $d -c 'core.autocrlf=false' checkout $rev '--' @files
+    git.exe -C $d -c 'core.autocrlf=false' -c 'core.hooksPath=.git/no-hooks' checkout --detach $rev
     if ($LASTEXITCODE) { throw '展開失敗' }
-    & ($at97.Py) -I -S -B (Join-Path $d 'tests\acceptance\dependencies_demo.py') --check-materials
-    if ($LASTEXITCODE) { throw '固定資材の ACL・SHA-256 不一致' }
-    $at97.Step = 3
-    "3 OK  $rev"
+    $actual = git.exe -C $d rev-parse --verify HEAD
+    if ($LASTEXITCODE -or $actual -cne $sha) { throw '展開版不一致' }
+    & $py -I -S -B (Join-Path $d 'tests\acceptance\dependencies_demo.py') --check-materials
+    if ($LASTEXITCODE) { throw '固定3資材の ACL・SHA-256 不一致' }
+    "取得・照合 OK  $sha"
+    Push-Location -LiteralPath $d
+    try {
+        if ($phase -ceq 'A') {
+            & $py -I -S -B .\tests\acceptance\windows_suite.py --preflight-only
+            if ($LASTEXITCODE) { throw '先行2件未完了。ここで停止' }
+        } else {
+            & $py -I -S -B .\tests\acceptance\windows_suite.py --expected $total
+            if ($LASTEXITCODE) { throw '専用テスト失敗・スキップ・件数不一致' }
+            & $py -I -S -B .\tests\acceptance\prepare_demo.py
+            if ($LASTEXITCODE) { throw 'AT2a 隔離練習未完了' }
+            & $py -I -S -B .\tests\acceptance\dependencies_demo.py
+            if ($LASTEXITCODE) { throw 'AT2b 依存実取得練習未完了' }
+        }
+    } finally {
+        Pop-Location
+        $after = Get-ChildItem Env: | Sort-Object Name
+        if (Compare-Object $before $after -Property @('Name','Value')) { throw '環境変数に差分あり' }
+        if ((Get-Location).Path -ne $here) { throw '現在位置が変化' }
+    }
+    if ($phase -ceq 'B') {
+        $at2c.Dir = $d
+        $at2c.Py = $py
+        $at2c.Ref = $ref
+        $at2c.Repo = $repo
+        $at2c.Sha = $sha
+        $at2c.Done = $true
+    }
+    "$phase 完了  $sha  環境・現在位置不変  終了0"
 }
 ```
 
-**4A　先行2件だけ実施して停止**
+### C のみ
 
 ```powershell
 & {
     $ErrorActionPreference = 'Stop'
-    if ($at97.Step -ne 3) { throw '手順3を確認してください' }
-    $at97.Step = 0
-    $py = $at97.Py
-    Push-Location -LiteralPath $at97.Dir
+    if (!$at2c.Done) { throw '先に B の全件と両練習を確認' }
+    $at2c.Done = $false
+    $before = Get-ChildItem Env: | Sort-Object Name
+    $here = (Get-Location).Path
+    $tip = git.exe ls-remote --exit-code $at2c.Repo $at2c.Ref
+    if ($LASTEXITCODE -or ($tip -split '\s+')[0] -cne $at2c.Sha) { throw 'PR 更新または取得不能' }
+    Push-Location -LiteralPath $at2c.Dir
     try {
-        & $py -I -S -B .\tests\acceptance\windows_suite.py --preflight-only
-        if ($LASTEXITCODE) { throw '先行2件未完了。ここで停止' }
+        $state = git.exe -c 'core.autocrlf=false' status '--porcelain' '--untracked-files=all' '--ignored'
+        if ($LASTEXITCODE -or $state) { throw '確認用コピーに変更あり' }
+        & ($at2c.Py) -I -S -B .\tests\acceptance\common_demo.py $at2c.Sha
+        if ($LASTEXITCODE) { throw 'AT2c 隔離練習未完了' }
     } finally {
         Pop-Location
         $after = Get-ChildItem Env: | Sort-Object Name
-        if (Compare-Object $at97.Env $after -Property @('Name','Value')) { throw '環境変数に差分あり' }
-        if ((Get-Location).Path -ne $at97.Here) { throw '現在位置が変化' }
+        if (Compare-Object $before $after -Property @('Name','Value')) { throw '環境変数に差分あり' }
+        if ((Get-Location).Path -ne $here) { throw '現在位置が変化' }
     }
-    "A 完了  先行2件のみ  $($at97.Sha)  環境・現在位置不変  終了0"
+    "C 完了  $($at2c.Sha)  環境・現在位置不変  終了0"
 }
 ```
 
-**4B　全件合格後に AT2a と AT2b を実施**
+### 判定・復旧と返信
 
-```powershell
-& {
-    $ErrorActionPreference = 'Stop'
-    if ($at97.Step -ne 3) { throw '手順3を確認してください' }
-    $at97.Step = 0
-    $py = $at97.Py
-    Push-Location -LiteralPath $at97.Dir
-    try {
-        & $py -I -S -B .\tests\acceptance\windows_suite.py --expected 183
-        if ($LASTEXITCODE) { throw '専用テスト失敗・スキップ・件数不一致' }
-        & $py -I -S -B .\tests\acceptance\prepare_demo.py
-        if ($LASTEXITCODE) { throw 'AT2a 隔離練習未完了' }
-        & $py -I -S -B .\tests\acceptance\dependencies_demo.py
-        if ($LASTEXITCODE) { throw 'AT2b 依存実取得練習未完了' }
-    } finally {
-        Pop-Location
-        $after = Get-ChildItem Env: | Sort-Object Name
-        if (Compare-Object $at97.Env $after -Property @('Name','Value')) { throw '環境変数に差分あり' }
-        if ((Get-Location).Path -ne $at97.Here) { throw '現在位置が変化' }
-    }
-    "B 完了  183件・両練習  $($at97.Sha)  環境・現在位置不変  終了0"
-}
-```
+- A は `test_dependencies.ActualPython.test_python_normal` → `test_dependencies.ActualPython.test_bundled_pip_only_in_new_venv` の順に各1回、「先行試験 2 件成功」「A 完了」、終了0だけが合格です。実体の作成時刻一致、`in_job=True`、停止・孫の待受解放、専用 venv で `pip=absent` → `pip=local`、管理側不変を確認します。ランチャー Job の外でも実体用 Job が必須です。失敗なら依存取得・練習を行いません。`--probe-only` は診断用の1件です。
+- B は先行2件＋残り237件で「専用テスト 239 件成功（先行2件を含む）」、重複・不足・失敗・エラー・スキップ0件。A の件数は加算しません。AT2a は同じレビュー ID で独立コピー2件、元の待受の Job 所属、新所有者は Job 外で保護。AT2b は Python と npm の実導入、Playwright 1.61.0、Chromium と Headless Shell の両方が149.0.7827.55、revision 1228、初回・比較元なし、記録確定、試験未実施。「B 完了」、終了0を確認します。
+- C は取得元の完全 SHA と Git blob の照合後、アプリ・テスト・設定・fixture・監査 JSON を練習用の別リポジトリへ入れます。表示の #92 と head は固定応答用です。新規 ID の依存準備、4工程の件数・スキップ0・終了0、実 Python と Node 系の Job 残存0、保護対象不変、追加承認0回、記録確定、取得元との再照合、「AT2c 練習完了」「C 完了」を確認します。既存の2練習と同様に練習プロセス内だけ保存先を変えます。本人の通常保存先の ACL は未確認です。
+- 中断・不一致・非ゼロ終了なら後続を止めます。確認先と練習開始時に表示されたフォルダーの `ShogiAT\runs\<実行ID>`、`work`、失敗時の標準エラーを保全します。停止不明なら再実行・整理を保留します。停止・所有と記録を確認し、原因解消後に新規ウィンドウ・新規フォルダーでやり直します。head 変更時は再レビューと A から、同じ版で A 済みなら B からです。リンク、ACL、取得先や照合の検査を外して進めないでください。
 
-**合格条件**
+返信には次だけを記入します。個人パス、アカウント、環境変数、秘密値、ログ原文、DB は公開しません。
 
-- A は `--preflight-only` で `test_dependencies.ActualPython.test_python_normal` と `test_dependencies.ActualPython.test_bundled_pip_only_in_new_venv` が順に各1回成功し、「先行試験 2 件成功」「A 完了」を表示します。1件目の失敗・スキップ時は2件目も中止します。既存の `--probe-only` は実 Python 1件のみです。
-- 先行2件では `home`、実体ごとの作成時刻・専用 Job 所属・停止、孫の待受解放を確認します。同梱 pip は導入前 `pip=absent`、導入後 `pip=local`、専用 venv 内1か所、初期配布物は pip 25.0.1 のみ、管理用 venv の既存ファイルは不変です。環境変数・現在位置不変、終了0が必要です。
-- B は先行2件と残り181件が各1回、重複・不足・失敗・エラー・スキップ0件で「専用テスト 183 件成功（先行2件を含む）」を表示します。割込み・時間切れ、撤回・本人変更・保護先変更、head・base・全差分・コピーの変更は自動確認します。異常系の試験で意図した終了2も、試験自体は `ok` が必要です。
-- AT2a は独立コピー2件、同じレビュー ID、追加承認0回、元の待受 `in_job=True`、新所有者 `in_job=False`、保護対象不変です。
-- AT2b は Python・npm 依存を実導入し、Chromium と Headless Shell の両方を実取得して `149.0.7827.55` と照合します。専用 Job 所属と停止確認済み、記録確定、初回・比較元なし、追加承認0回、保護対象不変、環境変数・現在位置不変、「B 完了」、終了0を確認します。練習は使い捨て Git、固定応答、練習用承認とダミー DB を使います。**依存準備完了まで。対象アプリの試験は未実施・受入未判定です。**
-
-**失敗時のみ**
-
-- 画面の失敗箇所と手順2の確認先を保全します。実 Python の実行エラーは「標準エラー（ローカル限定）」に表示された `stderr.log` を確認します。各練習は開始時に表示された練習先の `ShogiAT\runs\<実行ID>` にある `result.md`、`result.json`、`ledger.json` と、該当する `logs`、`ShogiAT\work` を保全します。停止不明なら再実行・整理を保留します。
-- 下記でログや結果ファイルを1件ずつ読めます。共有するのは SHA、A/B、版、件数、失敗した試験・工程、終了コード、所属・停止・解放、個人情報を除いたエラー要旨だけです。パス、アカウント、環境変数、ログ原文はローカルに留めます。
-
-```powershell
-Get-Content -LiteralPath (Read-Host '読み取るファイルのフルパス（引用符なし）') -Encoding UTF8 -Tail 60
+```text
+head / Python・pip / Node・npm =
+A 先行2件・実体Job・解放・pip・管理側不変・終了 =
+B 全件/失敗/エラー/スキップ・AT2a再占有・AT2b実取得/版・終了 =
+C pytest/Vitest 件数・skip・lint/build・各終了・所要 =
+停止/残存・記録・保護対象・追加承認・環境と現在位置 =
+初因と未実施理由、未確認事項 =
 ```
 
 ### 同梱 pip の実行方法
@@ -460,4 +465,4 @@ CPython 3.12.10 の [EnvBuilder](https://github.com/python/cpython/blob/v3.12.10
 }
 ```
 
-補足 PR の候補は、検査失敗箇所と理由の匿名化、実測した ACE の回帰試験、親からの置換・削除を許さない安全な保存条件の確認です。設定先の転送も別に照合します。通常環境の権限変更や一律緩和は行いません。AT2d の通常実行を有効にする前に、本人の通常保存先で設定・履歴を保存し、新しい端末から再利用できることを確認します。
+AT2d への引継ぎは、検査失敗箇所と理由の匿名化、実測した ACE の回帰試験、親からの置換・削除を許さない安全な保存条件の確認です。設定先の転送も別に照合します。通常環境の権限変更や一律緩和は行いません。AT2d の通常実行を有効にする前に、本人の通常保存先で設定・履歴を保存し、新しい端末から再利用できることを確認します。
