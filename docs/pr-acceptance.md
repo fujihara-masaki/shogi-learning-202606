@@ -203,7 +203,7 @@ try {
 
 各試験コマンドの上限は暫定600秒。停止確認は5秒単位です。子環境は専用の TEMP・ホーム・キャッシュなどに限定し、両 DB・CORS・Vite・E2E・Python・Node・Playwright の親設定や認証情報を渡しません。pytest は fixture と一時 DB を使います。キャッシュは `work/<ID>/dependencies/pytest-cache` に置き、pytest の任意の `*current` リンクを抑止します。Vitest の `.vite/vitest/…/results.json` と `.vite-temp`、TypeScript の `.tmp/tsconfig.{app,node}.tsbuildinfo` は frontend/node_modules 内、build の出力は frontend/dist 内です。前の生成物の差替え、予定外のファイル・リンク、HEAD、tree、index、追跡・未追跡・無視ファイルを工程ごとに確認します。
 
-Windows ではサスペンド中に専用 Job に登録し、実 Python はランチャーと別に確認します。Node 系は観測したプロセスのハンドル、PID、作成時刻、所属、終了と、短命な子孫も含む Job の残存数を確認します。停止不明時は再試験も整理も保留します。Job と独立コピーは同一ユーザーで動く任意のコードを隔離するサンドボックスではありません。
+Windows ではサスペンド中に専用 Job に登録し、実 Python はランチャーと別に確認します。Node 系は観測したプロセスのハンドル、PID、作成時刻、所属、終了と、短命な子孫も含む Job の残存数を確認します。停止要求から親の終了、Job 残存0、観測した全ハンドルの終了通知まで、単調時計で共通の5秒が上限です。各ハンドルの PID と作成時刻を照合します。Job が空になった時点で未通知のハンドルには期限の残りだけを使います。所有や観測が不確か、API 失敗、期限超過なら停止未完了です。再試験も整理も保留します。Job と独立コピーは同一ユーザーで動く任意のコードを隔離するサンドボックスではありません。
 
 ### 結果と手動整理
 
@@ -218,34 +218,40 @@ Windows ではサスペンド中に専用 Job に登録し、実 Python はラ�
 
 一般権限の **Windows PowerShell 5.1** を使います。既存の信頼済みプロジェクトのルートで開きます。以下は本人確認用で、実 PR の承認・撤回や通常保存先の設定は行いません。既存ツリーの切替、activate、実行ポリシーや ACL の変更は不要です。固定した head の管理コードとアプリの差分・依存・取得先を確認してから進めてください。
 
-- #97 最終 head で本人確認済みの Store 版 Python 3.12.10 ベースの既存 `backend\.venv\Scripts\python.exe`（同梱 pip 25.0.1）、Git for Windows、Node.js 24 系と同じ場所の npm.cmd が必要です。前回の実測は Node 24.15.0、npm 11.12.1 です。
-- TEMP は固定 NTFS、開始時に **8 GiB 以上**を目安に確保します。B と C は別々の依存とコピーを保全します。HTTPS で github.com、B の全件成功後は pypi.org、files.pythonhosted.org、registry.npmjs.org、cdn.playwright.dev と公式転送先に接続します。実 API や学習 DB は使いません。目安は A と P が各数分、B が10〜30分、C が10〜30分です。#97 の依存準備だけで233.25秒かかりました。通信・ディスク・ACL 検査で変動します。
-- **A → P → B → C** の順です。A は実 Python と同梱 pip、P は PowerShell 入口の2件だけを独立確認します。各段階で「完了」と同じ完全 SHA、終了0を確認してから次へ進みます。失敗、スキップ、取得不能、版違いがあればそこで停止します。
+- #97 最終 head で本人確認済みの Store 版 Python 3.12.10 ベースの既存 `backend\.venv\Scripts\python.exe`（同梱 pip 25.0.1）、Git for Windows、Node.js 24 系と同じ場所の npm.cmd が必要です。2027年1月1日の #98 旧版の実測は PowerShell 5.1.26100.10248、Git 2.49.0.windows.1、Node 24.15.0、npm 12.0.2 です。
+- TEMP は固定 NTFS、開始時に **8 GiB 以上**を目安に確保します。B と C は別々の依存とコピーを保全します。HTTPS で github.com、B の全件成功後は pypi.org、files.pythonhosted.org、registry.npmjs.org、cdn.playwright.dev と公式転送先に接続します。実 API や学習 DB は使いません。目安は A と P が各数分、N は取得後数秒〜1分、B が30〜50分、C が10〜30分です。旧版の B は専用試験だけで約22分（残り239件に1,305.698秒）、#97 の依存準備だけで233.25秒かかりました。通信・ディスク・ACL 検査で変動します。
+- **A → P → N → B → C** の順です。head 更新後は再レビューし、旧版の合格を持ち越しません。ウィンドウ1で A（実 Python と同梱 pip）→ P（PowerShell 入口2件）→ N（実 Node.js 親子中断1件）。新しいウィンドウ2で B（専用全件と両練習）→ C（実取得と4工程）です。各段階で「完了」と同じ完全 SHA、終了0を確認してから次へ進みます。失敗、スキップ、取得不能、版違いがあればそこで停止します。
 
-### A・P・B の共通ブロック
+### A・P・N・B の共通ブロック
 
-最初のウィンドウに以下を貼り、続いて下の A の1行を実行します。共通ブロック単独では試験を開始しません。A・P・B の各呼出しで空の新規フォルダーを作り、PR の head を毎回取得して期待 SHA・リモート先端・展開後の HEAD と固定3資材を照合します。
+ウィンドウ1に以下を貼り、続いて下の A の1行を実行します。N 合格後にウィンドウ2でも **この共通ブロック全体** を貼り直します。共通ブロック単独では試験を開始しません。A・P・N・B の各呼出しで空の新規フォルダーを作り、PR の head を毎回取得して期待 SHA・リモート先端・展開後の HEAD と固定3資材を照合します。
 
 ```powershell
-$at2c = @{ Done = $false; Preflight = $false }
+$at2c = @{ Done = $false; Next = 'A' }
 $at2cRun = {
-    param([string]$phase)
+    param([string]$phase, [string]$nHead, [int]$nWindow)
     $ErrorActionPreference = 'Stop'
     $at2c.Done = $false
-    if ($phase -cnotin @('A','P','B')) { throw 'A・P・B のいずれかを指定' }
-    if ($phase -ceq 'P' -and !$at2c.Preflight) { throw '同じウィンドウで先に A を確認' }
-    $at2c.Preflight = $false
-    if ($PSVersionTable.PSVersion.ToString(2) -ne '5.1') { throw 'Windows PowerShell 5.1 が必要です' }
+    if ($phase -cnotin @('A','P','N','B')) { throw 'A・P・N・B のいずれかを指定' }
+    if ($phase -ceq 'B') {
+        if (!$nHead -or $nWindow -le 0 -or $nWindow -eq $PID -or $at2c.Next -cne 'A') {
+            throw 'N 合格時に表示した行を、新しいウィンドウで実行'
+        }
+    } elseif ($phase -cne $at2c.Next) { throw '同じウィンドウで A → P → N の順に確認' }
+    $at2c.Next = $null
+    $v = $PSVersionTable.PSVersion
+    if ($v.Major -ne 5 -or $v.Minor -ne 1) { throw 'Windows PowerShell 5.1 が必要です' }
     $id = [Security.Principal.WindowsIdentity]::GetCurrent()
     $who = [Security.Principal.WindowsPrincipal]::new($id)
     if ($who.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) { throw '一般権限で実行' }
-    if ($phase -cne 'P') {
+    if ($phase -cin @('A','B')) {
         $at2c.Pr = Read-Host 'PR 番号'
         $at2c.Sha = Read-Host '最終 head（40桁）'
     }
     $pr = $at2c.Pr
     $sha = $at2c.Sha
     if ($pr -notmatch '^[1-9][0-9]*$' -or $sha -cnotmatch '^[0-9a-f]{40}$') { throw '番号・SHA 不正' }
+    if ($phase -ceq 'B' -and $nHead -cne $sha) { throw 'N と B の確認版が不一致' }
     $ref = "refs/pull/$pr/head"
     $repo = 'https://github.com/fujihara-masaki/shogi-learning-202606.git'
     $before = Get-ChildItem Env: | Sort-Object Name
@@ -312,9 +318,12 @@ print(base64.b64encode(str(folder).encode('utf-8')).decode('ascii'))
             if ($LASTEXITCODE) { throw '先行2件未完了。ここで停止' }
         } elseif ($phase -ceq 'P') {
             & $py -I -S -B .\tests\acceptance\windows_suite.py --powershell-only
-            if ($LASTEXITCODE) { throw 'PowerShell 入口2件未完了。B に進まない' }
+            if ($LASTEXITCODE) { throw 'PowerShell 入口2件未完了。N に進まない' }
+        } elseif ($phase -ceq 'N') {
+            & $py -I -S -B .\tests\acceptance\windows_suite.py --node-only
+            if ($LASTEXITCODE) { throw 'Node.js の停止確認未完了。B に進まない' }
         } else {
-            & $py -I -S -B .\tests\acceptance\windows_suite.py --expected 241
+            & $py -I -S -B .\tests\acceptance\windows_suite.py --expected 260
             if ($LASTEXITCODE) { throw '専用テスト失敗・スキップ・件数不一致' }
             & $py -I -S -B .\tests\acceptance\prepare_demo.py
             if ($LASTEXITCODE) { throw 'AT2a 隔離練習未完了' }
@@ -327,7 +336,8 @@ print(base64.b64encode(str(folder).encode('utf-8')).decode('ascii'))
         if (Compare-Object $before $after -Property @('Name','Value')) { throw '環境変数に差分あり' }
         if ((Get-Location).Path -ne $here) { throw '現在位置が変化' }
     }
-    $at2c.Preflight = ($phase -ceq 'A')
+    if ($phase -ceq 'A') { $at2c.Next = 'P' }
+    if ($phase -ceq 'P') { $at2c.Next = 'N' }
     if ($phase -ceq 'B') {
         $at2c.Dir = $d
         $at2c.Py = $py
@@ -336,6 +346,10 @@ print(base64.b64encode(str(folder).encode('utf-8')).decode('ascii'))
         $at2c.Done = $true
     }
     "$phase 完了  $sha  環境・現在位置不変  終了0"
+    if ($phase -ceq 'N') {
+        'ウィンドウ2で共通ブロックを貼り直した後に実行する1行'
+        "& `$at2cRun B '$sha' $PID"
+    }
 }
 ```
 
@@ -356,17 +370,23 @@ print(base64.b64encode(str(folder).encode('utf-8')).decode('ascii'))
 & $at2cRun P
 ```
 
-### B の全件と練習
+### N の Node.js 親子中断1件
 
-「P 完了」後、**新しいウィンドウ**を同じ既存プロジェクトのルートで開き、同じ版の共通ブロックをもう一度貼ってから次の1行を実行します。全241件の合格後にだけ AT2a → AT2b の順で練習します。
+「P 完了」後も **ウィンドウ1** のまま、共通ブロックを貼り直さず実行します。利用者が Ctrl+C を押す必要はありません。
 
 ```powershell
-& $at2cRun B
+& $at2cRun N
 ```
+
+`--node-only` は `test_common4.RealProcesses.test_node_worker_interruption` だけを実行します。実 Node.js の親とワーカーが同じ専用 Job に属することを中断前に確認し、テスト内で `KeyboardInterrupt` を発生させます。標準エラーの `Node interrupt AT2c stop` 行は管理側の診断です。中断された子の `exit_code` と、試験自体の終了コードは別です。
+
+### B の全件と練習
+
+「N 完了」後に表示された **`& $at2cRun B` で始まる1行全体** を控えます。ウィンドウ1を残し、一般権限の Windows PowerShell 5.1 で同じ既存プロジェクトのルートに **新しいウィンドウ2** を開きます。上の **A・P・N・B の共通ブロック** を貼り直してから、控えた1行を貼ります。N と同じ head、新しいウィンドウであることを確認します。行を手作りしたり、以前の版の行を流用したりしません。全260件合格後にだけ AT2a → AT2b の順で練習します。
 
 ### C のみ
 
-「B 完了」後、B と同じウィンドウで次を実行します。
+「B 完了」後、B と同じ **ウィンドウ2** で、共通ブロックを貼り直さず次を実行します。
 
 ```powershell
 & {
@@ -397,9 +417,30 @@ print(base64.b64encode(str(folder).encode('utf-8')).decode('ascii'))
 
 - A は `test_dependencies.ActualPython.test_python_normal` → `test_dependencies.ActualPython.test_bundled_pip_only_in_new_venv` の順に各1回、「先行試験 2 件成功」「A 完了」、終了0だけが合格です。実体の作成時刻一致、`in_job=True`、停止・孫の待受解放、専用 venv で `pip=absent` → `pip=local`、管理側不変を確認します。ランチャー Job の外でも実体用 Job が必須です。失敗なら依存取得・練習を行いません。`--probe-only` は診断用の1件です。
 - P は指定した2 ID と「先行試験 2 件成功」「P 完了」、終了0を確認します。固定応答の未承認 `-PR 92 -RunCommon4` は両入口とも終了2、新規 ID が各1件、全操作で入口ごとに7件です。試験内で「共通4工程・未登録・保留・起動なし」、自動試験・実行許可とも false、結果と最終台帳の一致を検査します。承認発行・コピー作成・依存取得・対象試験は0件。不正引数は終了2で新規記録0件です。
-- B は先行2件＋残り239件で「専用テスト 241 件成功（先行2件を含む）」、重複・不足・失敗・エラー・スキップ0件。P の2件も残りの中で各1回実行し、A・P の別実行は加算しません。AT2a は同じレビュー ID で独立コピー2件、元の待受の Job 所属、新所有者は Job 外で保護。AT2b は Python と npm の実導入、Playwright 1.61.0、Chromium と Headless Shell の両方が149.0.7827.55、revision 1228、初回・比較元なし、記録確定、試験未実施。「B 完了」、終了0を確認します。
-- C は取得元の完全 SHA と Git blob の照合後、アプリ・テスト・設定・fixture・監査 JSON を練習用の別リポジトリへ入れます。表示の #92 と head は固定応答用です。新規 ID の依存準備、4工程の件数・スキップ0・終了0、実 Python と Node 系の Job 残存0、保護対象不変、追加承認0回、記録確定、取得元との再照合、「AT2c 練習完了」「C 完了」を確認します。既存の2練習と同様に練習プロセス内だけ保存先を変えます。本人の通常保存先の ACL は未確認です。
-- 中断・不一致・非ゼロ終了なら後続を止めます。確認先と練習開始時に表示されたフォルダーの `ShogiAT\runs\<実行ID>`、`work`、失敗時の標準エラーを保全します。停止不明なら再実行・整理を保留します。停止・所有と記録を確認し、原因解消後に新規ウィンドウ・新規フォルダーでやり直します。head 変更時は再レビューと A から、同じ版で A・P 合格済みなら B からです。P が未完了なら A → P をやり直します。リンク、ACL、取得先や照合の検査を外して進めないでください。
+- N は上記 ID、`Ran 1 test`、「先行試験 1 件成功（失敗・エラー・スキップ0件）」「親子の Job 所属・終了を確認、Job 残存0」「N 完了」、終了0を確認します。診断では親子とも `in_job`・`same_pid`・`same_creation`・`signaled`・`stopped` が true、`job_active=0`、`stop_ok`・`finish_ok` が true、`timed_out=false`、`errors` は空です。未検出・重複・失敗・エラー・スキップ・停止不明なら B の実行行は出ません。
+- B は先行2件＋残り258件で「専用テスト 260 件成功（先行2件を含む）」、重複・不足・失敗・エラー・スキップ0件。P の2件と N の1件も残りの中で各1回実行し、A・P・N の別実行は加算しません。AT2a は同じレビュー ID で独立コピー2件、元の待受の Job 所属、新所有者は Job 外で保護。AT2b は Python と npm の実導入、Playwright 1.61.0、Chromium と Headless Shell の両方が149.0.7827.55、revision 1228、初回・比較元なし、記録確定、試験未実施。「B 完了」、終了0を確認します。
+- C は取得元の完全 SHA と Git blob の照合後、アプリ・テスト・設定・fixture・監査 JSON を練習用の別リポジトリへ入れます。表示の #92 と head は固定応答用です。新規 ID の依存準備、pytest → Vitest → lint → build の各件数・スキップ0・終了0、実 Python と Node 系の Job 残存0、保護対象不変、追加承認0回、記録確定、取得元との再照合、「AT2c 練習完了」「C 完了」を確認します。既存の2練習と同様に練習プロセス内だけ保存先を変えます。本人の通常保存先の ACL は未確認です。
+- 中断・不一致・非ゼロ終了なら後続を止めます。確認先と練習開始時に表示されたフォルダーの `ShogiAT\runs\<実行ID>`、`work`、失敗時の標準エラーを保全します。停止不明なら再実行・整理を保留します。停止・所有と記録を確認し、原因解消後に新規ウィンドウ・新規フォルダーでやり直します。head 変更時は再レビューから、A・P・N 未完了時や停止不明を解消した後は A からです。同一版で A・P・N が確認済みで停止も確定済みなら、N が出した行で新しいウィンドウ2の B から再開します。リンク、ACL、取得先や照合の検査を外して進めないでください。
+
+#### 停止の診断と読み取り専用の確認
+
+N の失敗時は確認用コピー、TEMP の該当 `AT2c-node-*` フォルダー、試験 ID、時刻、標準エラーの診断行を手元に保全します。実工程は `ledger.json` と `result.json` の `children`、端末・`result.md` の停止未完了の診断を確認します。診断中の `null` または項目なしは未取得です。Job の総数 `job_processes` は短命な子を含むので観測数と異なることがあります。
+
+- `shutdown` の `stop_ok` は要求・親終了・Job の確認、`finish_ok` は最終集計と保持ハンドルの確認です。`request_seconds`、`parent_wait_seconds`、`job_wait_seconds`、`finish_seconds`、全体の `stop_seconds`、`timed_out` と `errors` の phase・reason・api・winerror を確認します。先行の失敗後に残存0を観測しても合格にはなりません。
+- `members` で親の `pid`、子の `worker_pid` に対応する行の作成時刻、所属、終了を確認します。`signaled_at_check=false` で `signaled=true` なら最初の確認後に通知されました。各 `wait_seconds` は個別待機の秒数です。
+- 必要時だけ次を別ウィンドウで実行し、診断にある親または子の PID を1つ入力します。記録の `created_filetime` と作成時刻を突合します。CIM の時刻精度には限界があります。結果なし、PID の一致、後からの終了だけでは試験時点の所属・期限内停止の証明になりません。PID や名前による停止、排他記録の削除、同じ資源での再実行や整理は行いません。
+
+```powershell
+& {
+    $ErrorActionPreference = 'Stop'
+    $number = [uint32](Read-Host '診断の PID を1件')
+    if (!$number) { throw 'PID を確認' }
+    $found = Get-CimInstance Win32_Process -Filter "ProcessId = $number"
+    if (!$found) { '現在の該当なし。試験時の停止は未確定' }
+    $found | Select-Object ProcessId,ParentProcessId,Name,CreationDate,
+        @{Name='CreatedFiletime';Expression={ if ($_.CreationDate) { $_.CreationDate.ToFileTimeUtc() } }}
+}
+```
 
 返信には次だけを記入します。個人パス、アカウント、環境変数、秘密値、ログ原文、DB は公開しません。
 
@@ -407,8 +448,10 @@ print(base64.b64encode(str(folder).encode('utf-8')).decode('ascii'))
 head / Python・pip / Node・npm =
 A 先行2件・実体Job・解放・pip・管理側不変・終了 =
 P 入口2件・失敗/エラー/スキップ・終了 =
-B 全件/失敗/エラー/スキップ・AT2a再占有・AT2b実取得/版・終了 =
-C pytest/Vitest 件数・skip・lint/build・各終了・所要 =
+N 対象ID・件数/失敗/エラー/スキップ・親子所属/作成時刻一致/終了・Job総数/残存・終了 =
+N 停止秒/各待機秒・stop_ok/finish_ok・初回通知/最終通知・timeout・phase/api/WinError =
+B 全件/失敗/エラー/スキップ・所要・AT2a再占有・AT2b実取得/版・終了 =
+C pytest/Vitest/lint/build 各件数・skip・各終了・所要 =
 停止/残存・記録・保護対象・追加承認・環境と現在位置 =
 初因と未実施理由、未確認事項 =
 ```

@@ -1,12 +1,14 @@
 """One private, non-inherited job per command. Never look up a process to kill by PID."""
 import ctypes as c
 import socket
+import time
 from ctypes.wintypes import BOOL, DWORD, HANDLE, LONG
 
 kernel = c.WinDLL("kernel32", use_last_error=True)
 for name in ("CreateJobObjectW", "CreateToolhelp32Snapshot", "OpenThread", "OpenJobObjectW", "OpenProcess"):
     getattr(kernel, name).restype = HANDLE
 kernel.ResumeThread.restype = DWORD
+kernel.GetProcessId.restype = DWORD
 
 
 def check(value, api=None, *, status=None):
@@ -86,12 +88,15 @@ class Job:
               "AssignProcessToJobObject")
         self.assigned = True
 
-    def active(self):
-        # JOBOBJECT_BASIC_ACCOUNTING_INFORMATION.ActiveProcesses
+    def counts(self):
+        # JOBOBJECT_BASIC_ACCOUNTING_INFORMATION.TotalProcesses, ActiveProcesses
         stats = (DWORD * 12)()
         check(kernel.QueryInformationJobObject(self.handle, 1, stats, c.sizeof(stats), None),
               "QueryInformationJobObject")
-        return stats[10]
+        return stats[9], stats[10]
+
+    def active(self):
+        return self.counts()[1]
 
     def terminate(self):
         check(kernel.TerminateJobObject(self.handle, 1), "TerminateJobObject")
@@ -151,55 +156,103 @@ def listener_pids(port):
 
 class Members:
     """Pin observed descendants. Job accounting also covers short-lived workers."""
-    def __init__(self, job, entry):
+    def __init__(self, job, shutdown):
         self.job = job
-        self.entry = entry
+        self.shutdown = shutdown
+        self.entry = shutdown.entry
         self.handles = {}
-        entry["members"] = []
+        self.entry["members"] = []
 
     def sample(self):
         # JobObjectBasicProcessIdList, followed by pointer-sized process IDs.
         class Pids(c.Structure):
             _fields_ = [("assigned", DWORD), ("count", DWORD), ("pids", c.c_size_t * 1024)]
         listing = Pids()
-        check(kernel.QueryInformationJobObject(self.job, 3, c.byref(listing), c.sizeof(listing), None),
-              "QueryInformationJobObject")
-        for pid in listing.pids[:listing.count]:
-            if pid in self.handles:
-                continue
-            try:
+        pid = None
+        try:
+            check(kernel.QueryInformationJobObject(self.job.handle, 3, c.byref(listing), c.sizeof(listing), None),
+                  "QueryInformationJobObject")
+            for pid in listing.pids[:listing.count]:
+                if pid in self.handles:
+                    continue
+                item = dict(pid=pid, stopped=False)
+                self.entry["members"].append(item)
                 handle = observe(pid)
-            except OSError as exc:
-                if exc.winerror == 87:  # already exited
-                    continue
-                raise
-            try:
-                if not member(handle, self.job) or exited(handle, 0):
-                    continue
+                # Retain ownership even if the next observation fails. The
+                # controller's finally block releases all pins together.
+                self.handles[pid] = handle
+                item.update(handle=handle.value, created_filetime=created(handle))
+                item["in_job"] = member(handle, self.job.handle)
+                if not item["in_job"]:
+                    self.shutdown.fail("sample", "membership", pid=pid)
+                    raise OSError
+                item["running_at_sample"] = not exited(handle, 0)
                 image = c.create_unicode_buffer(32768)
                 size = DWORD(len(image))
-                if not kernel.QueryFullProcessImageNameW(handle, 0, image, c.byref(size)):
-                    if exited(handle, 0):
-                        continue
-                    check(False, "QueryFullProcessImageNameW")
-                item = dict(pid=pid, handle=handle.value, created_filetime=created(handle),
-                            executable=image.value.rsplit("\\", 1)[-1], in_job=True, stopped=False)
-                self.handles[pid] = handle
-                self.entry["members"].append(item)
-            finally:
-                if pid not in self.handles:
-                    kernel.CloseHandle(handle)
+                check(kernel.QueryFullProcessImageNameW(handle, 0, image, c.byref(size)),
+                      "QueryFullProcessImageNameW")
+                item["executable"] = image.value.rsplit("\\", 1)[-1]
+            if self.entry["pid"] not in self.handles:
+                self.shutdown.fail("sample", "missing_parent", pid=self.entry["pid"])
+                raise OSError
+        except OSError as exc:
+            if not self.shutdown.data["errors"]:
+                self.shutdown.fail("sample", "api", exc, pid)
+            raise
+
+    def verify_exit(self, item):
+        pid = item["pid"]
+        handle = self.handles.get(pid)
+        if handle is None:
+            return self.shutdown.fail("finish", "unobserved", pid=pid)
+        item["same_pid"] = check(kernel.GetProcessId(handle), "GetProcessId") == pid
+        item["observed_filetime"] = created(handle)
+        item["same_creation"] = item["observed_filetime"] == item.get("created_filetime")
+        if pid == self.entry["pid"]:
+            item["same_creation"] &= item["observed_filetime"] == self.entry["created_filetime"]
+        if not (item.get("in_job") and item["same_pid"] and item["same_creation"]):
+            return self.shutdown.fail("finish", "identity", pid=pid)
+
+        # A job can already report zero while the process handle is not
+        # signaled yet. Record that distinction and use only the common budget.
+        start = time.monotonic()
+        try:
+            item["signaled_at_check"] = exited(handle, 0)
+            signaled = item["signaled_at_check"]
+            if not signaled:
+                ms = int(self.shutdown.remaining() * 1000)
+                if ms:
+                    signaled = exited(handle, ms)
+            item["signaled"] = signaled
+            if not signaled or time.monotonic() > self.shutdown.deadline:
+                return self.shutdown.fail("finish.wait", "timeout", pid=pid)
+            return True
+        finally:
+            item["wait_seconds"] = round(time.monotonic() - start, 6)
 
     def finish(self):
+        ok = True
         try:
-            stats = (DWORD * 12)()
-            check(kernel.QueryInformationJobObject(self.job, 1, stats, c.sizeof(stats), None),
-                  "QueryInformationJobObject")
-            self.entry.update(job_processes=stats[9], job_active=stats[10])
+            try:
+                total, active = self.job.counts()
+                self.entry.update(job_processes=total, job_active=active)
+                if active or total < len(self.handles):
+                    ok = self.shutdown.fail("finish.job", "active" if active else "count")
+            except OSError as exc:
+                ok = self.shutdown.fail("finish.job", "api", exc)
+            if self.entry["pid"] not in self.handles:
+                ok = self.shutdown.fail("finish", "missing_parent", pid=self.entry["pid"])
             for item in self.entry["members"]:
-                handle = self.handles[item["pid"]]
-                item["stopped"] = created(handle) == item["created_filetime"] and exited(handle, 0)
-            return not stats[10] and all(item["stopped"] for item in self.entry["members"])
+                try:
+                    item["stopped"] = self.verify_exit(item)
+                    ok &= item["stopped"]
+                except OSError as exc:
+                    ok = self.shutdown.fail("finish.member", "api", exc, item["pid"])
         finally:
-            for handle in self.handles.values():
-                kernel.CloseHandle(handle)
+            for pid, handle in self.handles.items():
+                try:
+                    check(kernel.CloseHandle(handle), "CloseHandle")
+                except OSError as exc:
+                    ok = self.shutdown.fail("finish.close", "api", exc, pid)
+            self.handles.clear()
+        return ok

@@ -81,7 +81,7 @@ class Pipeline(unittest.TestCase):
         entry.update(pid=123, stopped=False)
         child = Mock(returncode=21 if mode in ("fail", "both") else 0)
         child.poll.return_value = child.returncode
-        if mode == "interrupt":
+        if mode in ("interrupt", "interrupt_unconfirmed"):
             child.poll.side_effect = KeyboardInterrupt
         if mode == "timeout":
             child.poll.return_value = None
@@ -92,6 +92,10 @@ class Pipeline(unittest.TestCase):
             yield child
         finally:
             entry.update(exit_code=child.returncode, stopped=mode not in ("left", "both"))
+            if mode == "interrupt_unconfirmed":
+                trace = children.Shutdown(entry)
+                trace.data.update(stop_ok=True, finish_ok=False)
+                entry.update(job_active=0, stopped=trace.fail("finish.wait", "timeout", pid=456))
 
     def fault(self, name, mode, code):
         self.mode[name] = mode
@@ -233,6 +237,24 @@ class Pipeline(unittest.TestCase):
         self.assertEqual(data["first_failure"]["exit_code"], 21)
         self.assertIn("未確定", data["recording"])
 
+    def test_interrupt_and_unconfirmed_worker_keep_cause_and_block_retry(self):
+        self.mode["Vitest"] = "interrupt_unconfirmed"
+        data = self.run_case(6)
+        first = data["first_failure"]
+        self.assertEqual((first["code"], first["stage"], first["exit_code"]), (5, "Vitest", None))
+        self.assertIn("Ctrl+C", first["reason"])
+        self.assertEqual(data["stop"], "停止未完了")
+        worker = next(c for c in data["children"] if c.get("command") == "Vitest")
+        self.assertEqual(worker["job_active"], 0)
+        self.assertTrue(worker["shutdown"]["timed_out"])
+        report = self.case.root / "runs" / data["id"] / "result.md"
+        self.assertIn("finish.wait", report.read_text(encoding="utf-8"))
+        self.assertEqual(data["stages"]["pytest"]["state"], "完了")
+        for name in ("lint", "build"):
+            self.assertEqual(data["stages"][name]["state"], "未実施")
+        self.assertIn(data["id"], self.run_case(6)["reason"])
+        self.assertEqual(self.called, ["pytest", "Vitest"])
+
     def test_permanent_write_error_reports_initial_cause_and_stop(self):
         self.mode["Vitest"] = "fail"
         with test_dependencies.fail_result_write(persist=True):
@@ -333,33 +355,89 @@ class RealProcesses(unittest.TestCase):
     """Offline, known controller scripts only. No dependency download or app tests."""
 
     def test_node_worker_interruption(self):
+        self.run_node("interrupt")
+
+    def test_node_normal_exit(self):
+        self.run_node("normal")
+
+    def test_node_worker_exits_first(self):
+        self.run_node("worker_first")
+
+    def run_node(self, mode):
+        import shutil
         import tempfile
         import time
         import dependencies
+
         node, _ = dependencies.node_tools()
-        with tempfile.TemporaryDirectory() as temp:
-            cwd = Path(temp).resolve()
-            entry = {"test": True}
-            worker = "require('fs').writeFileSync('ready',String(process.pid)); setInterval(()=>{},500)"
-            script = "require('child_process').spawn(process.execPath,['-e'," + json.dumps(worker) + "])"
-            with self.assertRaises(KeyboardInterrupt):
-                with children.managed([node, "-e", script], cwd, children.environment(cwd, node),
-                                      entry, lambda: None) as child:
-                    deadline = time.monotonic() + 15
-                    while not (cwd / "ready").exists() or not (cwd / "ready").stat().st_size:
-                        self.assertLess(time.monotonic(), deadline)
-                        time.sleep(0.05)
-                    pid = int((cwd / "ready").read_text())
+        cwd = Path(tempfile.mkdtemp(prefix="AT2c-node-")).resolve()
+        entry = {"test": True}
+        interruption = KeyboardInterrupt()
+        # Publish the whole PID atomically. Keep both processes alive until sampled.
+        worker = ("const fs=require('fs');fs.writeFileSync('ready',String(process.pid));"
+                  "fs.renameSync('ready','worker');"
+                  "setInterval(()=>{if(fs.existsSync('release'))process.exit(0)},25)")
+        script = ("const child=require('child_process').spawn(process.execPath,['-e'," +
+                  json.dumps(worker) + "]);process.stdin.resume();"
+                  "child.on('exit',code=>{const fs=require('fs');fs.writeFileSync('status',String(code));"
+                  "fs.renameSync('status','done')})")
+        if mode == "normal":
+            script = "process.exit(0)"
+
+        def await_file(child, name):
+            deadline = time.monotonic() + 15
+            while not (cwd / name).is_file():
+                self.assertIsNone(child.poll())
+                self.assertLess(time.monotonic(), deadline, name)
+                time.sleep(0.05)
+            return (cwd / name).read_text()
+
+        def exercise():
+            with children.managed([node, "-e", script], cwd, children.environment(cwd, node),
+                                  entry, lambda: None) as child:
+                if mode != "normal":
+                    pid = int(await_file(child, "worker"))
+                    entry["worker_pid"] = pid
+                    self.assertNotEqual(child.pid, pid)
                     if os.name == "nt":
                         child.sample_members()
-                        self.assertIn(pid, [item["pid"] for item in entry["members"]])
+                        self.assertIn(pid, [item["pid"] for item in entry["members"]
+                                            if item["in_job"] and item["running_at_sample"]])
                     else:
                         self.assertEqual(os.getpgid(pid), child.pid)
-                    raise KeyboardInterrupt
+                    self.assertIsNone(child.poll())
+                    if mode == "interrupt":
+                        raise interruption
+                    (cwd / "release").touch()
+                    self.assertEqual(await_file(child, "done"), "0")
+                    self.assertIsNone(child.poll())
+                child.stdin.close()
+                self.assertEqual(child.wait(timeout=15), 0)
+
+        try:
+            if mode == "interrupt":
+                with self.assertRaises(KeyboardInterrupt) as caught:
+                    exercise()
+                self.assertIs(caught.exception, interruption)
+            else:
+                exercise()
             self.assertTrue(entry["stopped"])
             if os.name == "nt":
+                self.assertTrue(entry["in_job"])
                 self.assertEqual(entry["job_active"], 0)
+                self.assertTrue(entry["shutdown"]["stop_ok"] and entry["shutdown"]["finish_ok"])
+                self.assertFalse(entry["shutdown"]["timed_out"] or entry["shutdown"]["errors"])
+                self.assertIn(entry["pid"], [m["pid"] for m in entry["members"]])
                 self.assertTrue(all(m["in_job"] and m["stopped"] for m in entry["members"]))
+                self.assertTrue(all(m["same_pid"] and m["same_creation"] and m["signaled"]
+                                    for m in entry["members"]))
+        finally:
+            try:
+                print(f"\nNode {mode}", children.stop_diagnostic(entry), file=sys.stderr, flush=True)
+            except (OSError, ValueError):
+                pass
+        # Preserve the isolated folder on any failure, especially unconfirmed shutdown.
+        shutil.rmtree(cwd)
 
     def test_cli_json_is_not_mixed_with_controller_diagnostics(self):
         import tempfile

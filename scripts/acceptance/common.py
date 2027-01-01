@@ -78,6 +78,9 @@ def summary(data):
     else:
         yield "初因なし"
     yield from data["issues"]
+    for child in data["children"]:
+        if child.get("test") and "pid" in child and not child.get("stopped"):
+            yield children.stop_diagnostic(child)
     for name in STAGES:
         row = data["stages"][name]
         yield (f"{name} {row['state']}  件数 {row.get('count', '―')}  スキップ {row.get('skipped', '―')}  "
