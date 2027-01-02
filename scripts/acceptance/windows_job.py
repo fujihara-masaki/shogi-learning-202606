@@ -105,19 +105,110 @@ class Job:
         check(kernel.CloseHandle(self.handle), "CloseHandle")
 
 
+class StartupInfoEx(c.Structure):
+    # STARTUPINFOW followed by lpAttributeList. All pointers are native width.
+    _fields_ = [("cb", DWORD), ("reserved", c.c_void_p), ("desktop", c.c_void_p),
+                ("title", c.c_void_p), ("geometry", DWORD * 7), ("flags", DWORD),
+                ("show", c.c_ushort), ("padding", c.c_ushort), ("reserved2", c.c_void_p),
+                ("stdin", HANDLE), ("stdout", HANDLE), ("stderr", HANDLE),
+                ("attributes", c.c_void_p)]
+
+
+class ProcessInfo(c.Structure):
+    _fields_ = [("process", HANDLE), ("thread", HANDLE), ("pid", DWORD), ("tid", DWORD)]
+
+
+def create_suspended(job, exe, command, cwd, streams, inherit):
+    """Assign at creation, including when pytest itself dies during CreateProcessW."""
+    size = c.c_size_t()
+    kernel.InitializeProcThreadAttributeList(None, 2, 0, c.byref(size))
+    check(size.value, "InitializeProcThreadAttributeList")
+    attributes = c.create_string_buffer(size.value)
+    check(kernel.InitializeProcThreadAttributeList(attributes, 2, 0, c.byref(size)),
+          "InitializeProcThreadAttributeList")
+    try:
+        # Both arrays must live until DeleteProcThreadAttributeList.
+        handles = (HANDLE * len(inherit))(*inherit)
+        jobs = (HANDLE * 1)(job.value)
+        for key, values in ((0x20002, handles), (0x2000D, jobs)):  # HANDLE_LIST, JOB_LIST
+            check(kernel.UpdateProcThreadAttribute(attributes, 0, c.c_size_t(key), values,
+                                                   c.c_size_t(c.sizeof(values)), None, None),
+                  "UpdateProcThreadAttribute")
+        info = StartupInfoEx(cb=c.sizeof(StartupInfoEx), flags=0x100,  # STARTF_USESTDHANDLES
+                             stdin=streams[0], stdout=streams[1], stderr=streams[2],
+                             attributes=c.cast(attributes, c.c_void_p))
+        pi = ProcessInfo()
+        # Only the already isolated pytest environment. No inherited Job handles.
+        check(kernel.CreateProcessW(exe, c.create_unicode_buffer(command), None, None, True,
+                                    0x80000 | 4, None, cwd, c.byref(info), c.byref(pi)),
+              "CreateProcessW")  # EXTENDED_STARTUPINFO_PRESENT | CREATE_SUSPENDED
+        return pi
+    finally:
+        kernel.DeleteProcThreadAttributeList(attributes)
+
+
+def launch_cli(proc, job_name, status, args, executable, preexec_fn, close_fds, pass_fds,
+               cwd, env, startupinfo, creationflags, shell,
+               p2cread, p2cwrite, c2pread, c2pwrite, errread, errwrite, *unused):
+    """CPython 3.12 Popen hook for the reviewed CLI calls only.
+
+    _winapi.CreateProcess supports handle_list but not job_list. Keep Popen's
+    pipe setup, communicate, timeout, text decoding and return code handling.
+    """
+    import os
+    import subprocess
+    import sys
+
+    try:
+        if (executable is not None or preexec_fn or not close_fds or pass_fds or env is not None
+                or startupinfo or creationflags or shell or args[0] != sys.executable):
+            raise ValueError("unsupported CLI launch options")
+        streams = [int(x) for x in (p2cread, c2pwrite, errwrite)]
+        inherit = proc._filter_handle_list(streams)
+        if not inherit:
+            raise ValueError("missing CLI handles")
+        command = subprocess.list2cmdline(args)
+        directory = os.fsdecode(cwd) if cwd is not None else None
+        sys.audit("subprocess.Popen", args[0], command, directory, None)
+        status["launcher_open_ns"] = time.perf_counter_ns()
+        job = HANDLE(check(kernel.OpenJobObjectW(5, False, job_name), "OpenJobObjectW"))
+        try:
+            status["launcher_create_ns"] = time.perf_counter_ns()
+            pi = create_suspended(job, args[0], command, directory, streams, inherit)
+            proc._handle = subprocess.Handle(pi.process)
+            proc.pid = pi.pid
+            proc._child_created = True
+            check(kernel.CloseHandle(HANDLE(pi.thread)), "CloseHandle")
+            status.update(pid=pi.pid, created_filetime=creation_time(proc))
+            check(member(HANDLE(pi.process), job), "IsProcessInJob")
+            status["launcher_assigned_ns"] = time.perf_counter_ns()
+        finally:
+            kernel.CloseHandle(job)
+    finally:
+        proc._close_pipe_fds(p2cread, p2cwrite, c2pread, c2pwrite, errread, errwrite)
+
+
 def join_runtime(name, *, parent=None, status=None):
     """Join an empty role job. The launcher may have placed us in a different hierarchy."""
     current = HANDLE(-1)
     if parent is not None:
         status["had_job"] = member(current, None)
+        status["parent_open_ns"] = time.perf_counter_ns()
         pytest_job = HANDLE(check(kernel.OpenJobObjectW(4, False, parent), "OpenJobObjectW"))  # QUERY
         try:
+            status["parent_query_ns"] = time.perf_counter_ns()
             status["in_pytest_job"] = member(current, pytest_job)
         finally:
             kernel.CloseHandle(pytest_job)
+    if status is not None:
+        status["runtime_open_ns"] = time.perf_counter_ns()
     job = HANDLE(check(kernel.OpenJobObjectW(1, False, name), "OpenJobObjectW"))  # ASSIGN_PROCESS
     try:
+        if status is not None:
+            status["runtime_assign_ns"] = time.perf_counter_ns()
         check(kernel.AssignProcessToJobObject(job, current), "AssignProcessToJobObject")
+        if status is not None:
+            status["runtime_assigned_ns"] = time.perf_counter_ns()
         return created(current)
     finally:
         kernel.CloseHandle(job)

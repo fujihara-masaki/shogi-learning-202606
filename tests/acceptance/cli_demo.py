@@ -1,7 +1,6 @@
 """Short opt-in Store Python drill. Only install hashed universal wheels in a new venv."""
 import json
 import os
-import tempfile
 import sys
 import threading
 import unittest
@@ -10,7 +9,6 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import test_dependencies
 import common
-import children
 import evidence
 import python_child
 import python_process
@@ -25,6 +23,8 @@ colorama==0.4.6 --hash=sha256:4f1d9991f5acc0ca119f9d443620b77f9d6b33703e51011c16
 
 CLI = """import json, sys
 code = int(sys.argv[1])
+if code == 7:
+    assert sys.stdin.read() == "stdin check"
 print(json.dumps({"code": code}))
 print("cli-stderr", file=sys.stderr)
 sys.exit(code)
@@ -34,26 +34,11 @@ CHECK = r'''import subprocess, sys
 def test_cli():
     for code in (0, 7, 0):
         child = subprocess.run([sys.executable, "cli.py", str(code)], capture_output=True,
-                               text=True, timeout=45)
+                               text=True, timeout=45, input="stdin check" if code == 7 else None)
         assert child.stdout == '{"code": %d}\n' % code
         assert child.stderr == 'cli-stderr\n'
         assert child.returncode == code
 '''
-
-
-def cache_snapshot():
-    # Read only directory metadata. Do not open user or system databases.
-    result = {}
-    for key in ("ProgramData", "LOCALAPPDATA"):
-        folder = Path(os.environ[key]) / "Microsoft/Windows/Caches"
-        try:
-            result[key] = {p.name: (s.st_size, s.st_mtime_ns)
-                           for p in folder.iterdir() for s in [p.lstat()]}
-        except FileNotFoundError:
-            result[key] = {}
-        except PermissionError:
-            result[key] = None
-    return result
 
 
 def check_cache(folder):
@@ -67,7 +52,7 @@ def check_cache(folder):
 
 def check_cli(case, *, offline=False, interrupt=False):
     folder = case.folder
-    entry = dict(test=True, command="pytest")
+    entry = case.pytest_entry = dict(test=True, command="pytest")
     (folder / "cli.py").write_text(CLI, encoding="ascii")
     (folder / "test_cli.py").write_text(CHECK, encoding="ascii")
     if offline:
@@ -79,7 +64,7 @@ def check_cli(case, *, offline=False, interrupt=False):
         with (folder / "stdout").open("xb") as out, (folder / "stderr").open("xb") as err:
             with python_process.managed(case.python, "pytest", args, folder, case.env, entry,
                                         lambda: None, folder / "control", before_release=lambda: None,
-                                        output=out, errors=err) as child:
+                                        output=out, errors=err, audit=case.audit) as child:
                 if interrupt:
                     release = child.release_scripts
 
@@ -93,8 +78,8 @@ def check_cli(case, *, offline=False, interrupt=False):
         if not interrupt:
             raise
     finally:
-        (folder / "controller.json").write_text(json.dumps(entry, indent=2), encoding="ascii")
-        print(entry.get("diagnostic", "no Python diagnostic"), file=sys.stderr, flush=True)
+        if offline:
+            record(case, sys.exception())
     case.assertTrue(entry["stopped"] and entry["launcher_stopped"])
     total = 2 if interrupt else 4
     for key in ("expected_interpreters", "observed_interpreters", "verified_interpreters",
@@ -103,7 +88,9 @@ def check_cli(case, *, offline=False, interrupt=False):
     case.assertEqual(entry["pending_count"], total - 1)
     case.assertEqual([r["role"] for r in entry["interpreters"]], list(range(total)))
     if os.name == "nt":
-        case.assertTrue(entry["runtime_jobs_empty"])
+        case.assertTrue(entry["runtime_jobs_empty"] and entry["launcher_jobs_empty"])
+        for key in ("observed_launchers", "verified_launchers", "resumed_launchers", "stopped_launchers"):
+            case.assertEqual(entry[key], total - 1, key)
         case.assertEqual(entry["job_active"], 0)
         case.assertEqual(len(entry["cli_launchers"]), total - 1)
         case.assertEqual(len({i["job_handle"] for i in entry["interpreters"]}), total)
@@ -116,32 +103,75 @@ def check_cli(case, *, offline=False, interrupt=False):
     check_cache(folder)
 
 
+def record(case, error):
+    """Preserve the original failure even when a secondary inspection or write fails."""
+    if not hasattr(case, "folder"):
+        return
+    entry = getattr(case, "pytest_entry", None)
+    if entry is None:
+        entry = getattr(case, "last_command", getattr(case, "creator", {}))
+    if error is not None:
+        entry["drill_failure"] = type(error).__name__
+    audit = getattr(case, "audit", None)
+    try:
+        if audit:
+            audit.sample("final", enforce=False)
+            entry["cache_checks"] = audit.rows
+        check_cache(case.folder)
+    except Exception as exc:
+        entry["cache_error"] = type(exc).__name__
+    try:
+        python_child.publish(case.folder / "controller.json", entry)
+        print(entry.get("diagnostic", "no Python diagnostic"), file=sys.stderr, flush=True)
+        if audit:
+            for row in audit.rows:
+                print("cache", json.dumps(row), file=sys.stderr)
+    except Exception as exc:
+        if error is None:
+            raise
+        error.add_note("controller.json or cache diagnostic unavailable: " + type(exc).__name__)
+    if error is None and (entry.get("cache_error") or (audit and not audit.complete())):
+        raise AssertionError("Windows cache detected, changed or unverified")
+
+
+def run_case(case, *, diagnostic=None):
+    error = None
+    try:
+        case.setUp(monitor=True, diagnostic=diagnostic)
+        case.venv_command("seed")
+        if diagnostic is None:
+            req = case.folder / "wheels.txt"
+            req.write_text(WHEELS, encoding="ascii")
+            case.venv_command("pip", "install", "--index-url", "https://pypi.org/simple",
+                              "--only-binary=:all:", "--no-deps", "--require-hashes", "-r", str(req))
+            check_cli(case)
+    except BaseException as exc:
+        error = exc
+        raise
+    finally:
+        record(case, error)
+
+
 def cache_probe():
-    """Optional attribution only. Never remove or reuse either evidence directory."""
+    """Compare only private venv/seed runs, never count a diagnostic as acceptance."""
     if os.name != "nt":
         sys.exit("Windows 専用")
-    before = cache_snapshot()
-    for supplied in (True, False):
-        folder = Path(tempfile.mkdtemp(prefix="AT2c-cache-")).resolve()
-        print("確認先（ローカル限定）", folder, flush=True)
-        env = children.environment(folder, Path(sys.executable))
-        if not supplied:
-            del env["SystemDrive"]  # Only this isolated diagnostic process, never the parent.
-        entry = {}
-        target = folder / "venv"
-        target.mkdir()
-        with python_process.managed(sys.executable, "venv", [target], folder, env, entry, lambda: None,
-                                    folder / "control", before_release=lambda: None) as child:
-            child.communicate(timeout=60)
-        (folder / "controller.json").write_text(json.dumps(entry, indent=2), encoding="ascii")
-        print("SystemDrive", supplied, "launcher", entry["pid"], "runtime", entry["interpreters"][0]["pid"],
-              "exit", entry["exit_code"], "stopped", entry["stopped"])
-        literal = folder / "%SystemDrive%"
-        print("literal", literal.exists(), "files", sum(p.is_file() for p in literal.rglob("*")))
-        if entry["exit_code"] or not entry["stopped"] or before != cache_snapshot():
-            sys.exit("起動・停止・外部キャッシュのメタデータを確認")
-        if supplied:
-            check_cache(folder)
+    detected = False
+    for mode in ("guarded", "split", "missing_drive"):
+        print("cache probe", mode, flush=True)
+        case = test_dependencies.ActualPython()
+        try:
+            run_case(case, diagnostic=mode)
+        except AssertionError:
+            # Only a private cache finding is a valid comparison observation.
+            # Never continue after a failed launch, unknown stop or changed normal location.
+            if (not getattr(case, "audit", None) or not case.audit.private_only()
+                    or not getattr(case, "last_command", {}).get("stopped")
+                    or not case.creator.get("stopped") or case.last_command.get("exit_code") != 0):
+                raise
+            detected = True
+    if detected:
+        sys.exit("隔離先にキャッシュを検出。各条件の証拠を保全")
 
 
 class Drill(unittest.TestCase):
@@ -151,25 +181,12 @@ class Drill(unittest.TestCase):
             self.assertTrue("windowsapps" in parts and any(
                 p.startswith("pythonsoftwarefoundation.python.3.12_") for p in parts), "Store Python 3.12 required")
             print("Store Python 3.12 実行イメージ確認済み")
-            before = cache_snapshot()
         else:
             print("Linux 実測のみ。Store・Windows Job・Windows キャッシュ未確認")
-        case = test_dependencies.ActualPython()
-        case.setUp()
-        print("CLI 確認先（ローカル限定）", case.folder, flush=True)
-        case.venv_command("seed")
-        req = case.folder / "wheels.txt"
-        req.write_text(WHEELS, encoding="ascii")
-        case.venv_command("pip", "install", "--index-url", "https://pypi.org/simple",
-                          "--only-binary=:all:", "--no-deps", "--require-hashes", "-r", str(req))
-        check_cli(case)
+        run_case(test_dependencies.ActualPython())
         if os.name == "nt":
-            after = cache_snapshot()
-            for key in before:
-                print(key, "Caches", "未取得" if before[key] is None else
-                      "メタデータ不変" if before[key] == after[key] else "変化あり")
-            self.assertEqual(before, after, "cache metadata changed")
-        print("pytest 1件・CLI 3回 stdout/stderr/exit 一致、予定・実体・許可・停止 各4、隔離先のキャッシュ生成なし")
+            print("CLI ランチャー3件・実 Python 4件の所属・同一性・停止確認、全 Job 残存0、通常キャッシュのメタデータ不変")
+        print("pytest 1件・CLI 3回 stdout/stderr/exit 0/7/0 一致、予定・観測・照合・許可・停止 各4、隔離先のキャッシュ生成なし")
 
 
 if __name__ == "__main__":

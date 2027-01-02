@@ -109,7 +109,11 @@ class Drill(test_prepare.Preparation):
         path = self.root / "runs" / data["id"] / data["stages"]["pytest"]["controller"]
         self.assertEqual(path.read_text(encoding="utf-8"), pytest["diagnostic"] + "\n")
         if os.name == "nt":
-            self.assertTrue(pytest["runtime_jobs_empty"])
+            self.assertTrue(pytest["runtime_jobs_empty"] and pytest["launcher_jobs_empty"])
+            for key in ("observed_launchers", "verified_launchers", "resumed_launchers", "stopped_launchers"):
+                self.assertEqual(pytest[key], total - 1)
+            self.assertTrue(pytest["cache_checks"])
+            self.assertFalse(any(r["findings"] for r in pytest["cache_checks"]))
             self.assertEqual(len(pytest["cli_launchers"]), total - 1)
             self.assertEqual(len({i["job_handle"] for i in pytest["interpreters"]}), total)
             for item in pytest["interpreters"] + pytest["cli_launchers"]:

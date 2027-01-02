@@ -29,8 +29,11 @@ class CliJobs(unittest.TestCase):
         (self.folder / "0.go").touch()
         self.stack = self.enterContext(ExitStack())
         self.win = Mock()
-        self.win.Job.return_value.handle.value = 101
-        self.win.Job.return_value.active.return_value = 0
+        self.runtime, self.launcher = Mock(), Mock()
+        for job, value in ((self.runtime, 101), (self.launcher, 102)):
+            job.handle.value = value
+            job.active.return_value = 0
+        self.win.Job.side_effect = [self.runtime, self.launcher]
         self.win.observe.side_effect = lambda pid: ctypes.c_void_p(pid)
         self.win.member.return_value = True
         self.win.created.side_effect = lambda handle: handle.value + 50
@@ -52,7 +55,7 @@ class CliJobs(unittest.TestCase):
     def request(self):
         (self.folder / "1.pending").touch()
         self.gate.poll(self.child)
-        self.win.Job.assert_called_once_with("prefix-1")
+        self.assertEqual([c.args[0] for c in self.win.Job.call_args_list], ["prefix-1", "prefix-L1"])
         self.assertTrue((self.folder / "1.start").is_file())
         self.assertFalse((self.folder / "1.go").exists())
 
@@ -64,20 +67,22 @@ class CliJobs(unittest.TestCase):
 
     def finish(self):
         self.win.exited.return_value = True
+        if len(self.entry["interpreters"]) == 1:
+            self.enterContext(patch.object(controller.children, "STOP_SECONDS", 0.01))
         controller.finish_python(self.entry, self.jobs, self.handles, 1, self.gate)
 
     def test_role_uses_fresh_job_and_stops_both_handles(self):
         self.ready()
         self.assertTrue((self.folder / "1.go").is_file())
-        self.assertEqual(self.entry["cli_launchers"][0]["job_handle"], 100)
+        self.assertEqual(self.entry["cli_launchers"][0]["job_handle"], 102)
         self.assertEqual(self.entry["interpreters"][1]["job_handle"], 101)
-        self.assertEqual(self.gate.before_release.call_count, 2)
+        self.assertEqual(self.gate.before_release.call_count, 3)
         self.finish()
         self.assertTrue(self.entry["stopped"])
         self.assertTrue(self.entry["cli_launchers"][0]["stopped"])
         self.assertEqual(self.entry["stopped_interpreters"], 2)
         self.stack.close()
-        self.win.Job.return_value.close.assert_called_once()
+        self.runtime.close.assert_called_once()
         self.assertEqual(self.win.kernel.CloseHandle.call_count, 2)
 
     def test_failed_assign_before_ready_has_private_api_evidence(self):
@@ -140,7 +145,7 @@ class CliJobs(unittest.TestCase):
         self.assertFalse((self.folder / "1.go").exists())
 
     def test_mismatched_runtime_job_no_release(self):
-        self.win.member.side_effect = [True, False, False, True]
+        self.win.member.side_effect = [True, False, False, False, True]
         with self.assertRaises(Failure):
             self.ready()
         self.finish()
@@ -175,7 +180,7 @@ class CliJobs(unittest.TestCase):
     def test_job_close_failure_is_not_silent(self):
         self.ready()
         self.finish()
-        self.win.Job.return_value.close.side_effect = OSError("sensitive")
+        self.runtime.close.side_effect = OSError("sensitive")
         self.stack.close()
         self.assertFalse(self.entry["stopped"])
         self.assertNotIn("sensitive", self.entry["stop_error"])
@@ -193,6 +198,120 @@ class CliJobs(unittest.TestCase):
         with self.assertRaises(Failure):
             self.gate.poll(self.child)
         self.assertNotIn("secret", json.dumps(self.entry))
+
+
+    def test_failed_verification_still_waits_on_pinned_launcher(self):
+        self.win.member.return_value = False
+        with self.assertRaises(Failure):
+            self.ready()
+        self.finish()
+        launcher, = self.entry["cli_launchers"]
+        self.assertTrue(launcher["same_creation"] and launcher["same_pid"] and launcher["signaled"])
+        self.assertFalse(launcher["stopped"] or self.entry["stopped"])
+        self.win.resume.assert_not_called()
+        self.assertFalse((self.folder / "1.go").exists())
+
+    def test_pin_runtime_even_when_membership_query_raises(self):
+        self.win.member.side_effect = [True, False, False, OSError()]
+        with self.assertRaises(Failure):
+            self.ready()
+        self.finish()
+        self.assertTrue(self.entry["interpreters"][1]["signaled"])
+        self.assertFalse(self.entry["stopped"])
+        self.assertFalse((self.folder / "1.go").exists())
+
+    def test_interrupt_after_create_never_resumes(self):
+        self.request()
+        python_child.publish(self.folder / "1.launcher", dict(role=1, pid=101, created_filetime=151))
+        self.gate.closing()
+        self.launcher.active.side_effect = [1, 0]
+        self.finish()
+        self.launcher.terminate.assert_called_once()
+        self.win.resume.assert_not_called()
+        self.assertEqual(self.entry["stopped_launchers"], 1)
+        self.assertFalse(self.entry["stopped"])
+
+    def test_revoke_before_resume(self):
+        self.gate.before_release.side_effect = [None, Failure("revoked", 2)]
+        with self.assertRaisesRegex(Failure, "revoked"):
+            self.ready()
+        self.win.resume.assert_not_called()
+        self.assertFalse((self.folder / "1.go").exists())
+
+    def test_revoke_after_ready_no_go(self):
+        self.gate.before_release.side_effect = [None, None, Failure("revoked", 2)]
+        with self.assertRaisesRegex(Failure, "revoked"):
+            self.ready()
+        self.finish()
+        self.assertEqual(self.entry["released_interpreters"], 1)
+        self.assertFalse(self.entry["stopped"])
+        self.assertFalse((self.folder / "1.go").exists())
+
+    def test_pid_change_after_release(self):
+        self.ready()
+        self.win.kernel.GetProcessId.side_effect = lambda h: 999 if h.value == 101 else h.value
+        self.finish()
+        self.assertFalse(self.entry["cli_launchers"][0]["same_pid"])
+        self.assertFalse(self.entry["stopped"])
+
+    def test_late_open_failure_before_close_does_not_replace_first(self):
+        self.request()
+        self.entry["primary_control_failure"] = {"phase": "verify_launcher", "role": 1}
+        error = dict(pid=51068, role=1, had_job=True, phase="before_ready", api="OpenJobObjectW",
+                     winerror=2, errno=2, parent_open_ns=10, error_ns=11)
+        clock = [0]
+
+        def publish_late(seconds):
+            self.launcher.close.assert_not_called()
+            self.runtime.close.assert_not_called()
+            clock[0] += seconds
+            python_child.publish(self.folder / "1.error", error)
+
+        with patch.object(controller.time, "monotonic", side_effect=lambda: clock[0]), \
+                patch.object(controller.time, "sleep", side_effect=publish_late):
+            self.finish()
+        self.stack.close()
+        self.assertEqual(self.entry["startup_error"], dict(error, open_target="pytest"))
+        self.assertEqual(self.entry["primary_control_failure"]["phase"], "verify_launcher")
+        self.assertFalse(self.entry["stopped"])
+        steps = [e["step"] for e in self.entry["timeline"]]
+        self.assertLess(steps.index("error_collected"), steps.index("launcher_closed"))
+
+    def test_error_after_deadline_is_not_a_success(self):
+        self.request()
+        self.finish()
+        self.stack.close()
+        python_child.publish(self.folder / "1.error", dict(role=1, api="OpenJobObjectW", winerror=2))
+        self.assertFalse(self.entry["stopped"])
+        self.assertEqual(self.entry["missing_notification"]["reason"], "no_error_at_deadline")
+        self.assertNotIn("startup_error", self.entry)
+
+    def test_launcher_job_residual_blocks_even_if_runtime_empty(self):
+        self.ready()
+        self.launcher.active.return_value = 1
+        with patch.object(controller.children, "STOP_SECONDS", 0.01):
+            self.finish()
+        self.assertTrue(self.entry["runtime_jobs_empty"])
+        self.assertFalse(self.entry["launcher_jobs_empty"] or self.entry["stopped"])
+        self.assertTrue(self.entry["runtime_timeout"])
+
+    def test_verified_launcher_before_resume_and_child_open(self):
+        self.win.member.side_effect = [True, False, False, True, False, False]
+
+        def resume(proc):
+            self.assertTrue(self.entry["cli_launchers"][0]["verified"])
+            self.assertEqual(proc.pid, 101)
+            self.assertFalse((self.folder / "1.go").exists())
+            self.runtime.close.assert_not_called()
+            self.launcher.close.assert_not_called()
+
+        self.win.resume.side_effect = resume
+        self.ready()
+        self.finish()
+        self.assertTrue(self.entry["stopped"])
+        self.assertFalse(self.entry["cli_launchers"][0]["in_pytest_job"])
+        self.win.resume.assert_called_once()
+        self.assertEqual(self.entry["resumed_launchers"], 1)
 
 
 class WindowsBoundary(unittest.TestCase):
@@ -231,7 +350,10 @@ class WindowsBoundary(unittest.TestCase):
         status = {}
         with patch.dict(join.__globals__, member=Mock(side_effect=[True, False]), created=Mock(return_value=555)):
             self.assertEqual(join("p-1", parent="p-0", status=status), 555)
-        self.assertEqual(status, dict(had_job=True, in_pytest_job=False))
+        self.assertTrue(status["had_job"])
+        self.assertFalse(status["in_pytest_job"])
+        self.assertLessEqual(status["parent_query_ns"], status["runtime_open_ns"])
+        self.assertLessEqual(status["runtime_open_ns"], status["runtime_assigned_ns"])
         self.assertEqual([c.args for c in api.OpenJobObjectW.call_args_list], [(4, False, "p-0"), (1, False, "p-1")])
         self.assertEqual(api.AssignProcessToJobObject.call_args.args[0].value, 101)
         self.assertEqual(api.CloseHandle.call_count, 2)

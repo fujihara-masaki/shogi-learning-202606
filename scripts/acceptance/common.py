@@ -231,7 +231,7 @@ class Tests:
                 raise RecordingError
             args = [inst.venv, "--junitxml=" + str(xml), "-o", "cache_dir=" + str(inst.tmp / "pytest-cache")]
             return python_process.managed(inst.python, name, args, self.repo / "backend", env, entry,
-                                          self.run.checkpoint, folder, before_release=inst.guard,
+                                          self.run.checkpoint, folder, before_release=inst.guard, audit=inst.audit,
                                           output=out, errors=err)
         exe = inst.npm
         args = ["run", name]

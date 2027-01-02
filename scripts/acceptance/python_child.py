@@ -177,6 +177,7 @@ def startup_error(folder, role, phase, exc, identity):
     # The CLI owns both streams. Send a bounded error record over the control channel.
     try:
         publish(folder / f"{role}.error", dict(identity, role=role, phase=phase,
+                error_ns=time.perf_counter_ns(),
                 api=getattr(exc, "api", None), winerror=getattr(exc, "winerror", None),
                 errno=getattr(exc, "errno", None)))
     except Exception:
@@ -189,10 +190,15 @@ def guard_scripts(folder):
     sequence = itertools.count(1)
     if os.name == "nt":
         sys.path.insert(0, str(Path(__file__).resolve().parent))
-        from windows_job import creation_time
+        from windows_job import launch_cli
         sys.path.pop(0)
 
     class ScriptProcess(subprocess.Popen):
+        def _execute_child(self, *args, **kwargs):
+            if os.name == "nt" and hasattr(self, "_cli"):
+                return launch_cli(self, self._job_name, self._cli, *args, **kwargs)
+            return super()._execute_child(*args, **kwargs)
+
         def __init__(self, args, *positional, **kwargs):
             if not (isinstance(args, (list, tuple)) and args and Path(args[0]) == Path(sys.executable)):
                 super().__init__(args, *positional, **kwargs)
@@ -201,16 +207,18 @@ def guard_scripts(folder):
                 raise RuntimeError("unsupported Python child")
             role = next(sequence)
             (folder / f"{role}.pending").touch(exist_ok=False)
+            self._cli = dict(role=role)
             try:
                 wait_for(folder / f"{role}.start")
+                if os.name == "nt":
+                    self._job_name = os.environ["AT_JOB"] + "L" + str(role)
                 command = [sys.executable, "-I", "-S", "-B", __file__, str(folder), str(role),
                            "script", os.environ["AT_INTERPRETER_ROOT"], *args[1:]]
                 super().__init__(command, *positional, **kwargs)
                 if os.name == "nt":
-                    publish(folder / f"{role}.launcher", dict(pid=self.pid, role=role,
-                            created_filetime=creation_time(self)))
+                    publish(folder / f"{role}.launcher", self._cli)
             except BaseException as exc:
-                startup_error(folder, role, "launch", exc, {})
+                startup_error(folder, role, "launch", exc, self._cli)
                 raise
 
     subprocess.Popen = ScriptProcess
@@ -250,6 +258,8 @@ def main(role, identity=None):
         listener.bind(("127.0.0.1", 0))
         listener.listen()
         identity["port"] = listener.getsockname()[1]
+    if operation == "script":
+        identity["ready_ns"] = time.perf_counter_ns()
     publish(folder / str(role), identity)
     wait_for(folder / f"{role}.go")
 
