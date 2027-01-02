@@ -166,19 +166,87 @@ def check_site(target, empty):
     return packages
 
 
-def main(role):
+def publish(path, fields):
+    tmp = path.with_name(path.name + ".tmp")
+    with tmp.open("x", encoding="ascii") as stream:
+        json.dump(fields, stream)
+    tmp.replace(path)
+
+
+def startup_error(folder, role, phase, exc, identity):
+    # The CLI owns both streams. Send a bounded error record over the control channel.
+    try:
+        publish(folder / f"{role}.error", dict(identity, role=role, phase=phase,
+                error_ns=time.perf_counter_ns(),
+                api=getattr(exc, "api", None), winerror=getattr(exc, "winerror", None),
+                errno=getattr(exc, "errno", None)))
+    except Exception:
+        pass  # No ready notification still blocks release and a successful stop.
+
+
+def guard_scripts(folder):
+    """Request a fresh role job before starting each backend CLI launcher."""
+    import itertools
+    sequence = itertools.count(1)
+    if os.name == "nt":
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+        from windows_job import launch_cli
+        sys.path.pop(0)
+
+    class ScriptProcess(subprocess.Popen):
+        def _execute_child(self, *args, **kwargs):
+            if os.name == "nt" and hasattr(self, "_cli"):
+                return launch_cli(self, self._job_name, self._cli, *args, **kwargs)
+            return super()._execute_child(*args, **kwargs)
+
+        def __init__(self, args, *positional, **kwargs):
+            if not (isinstance(args, (list, tuple)) and args and Path(args[0]) == Path(sys.executable)):
+                super().__init__(args, *positional, **kwargs)
+                return
+            if len(args) < 2 or not str(args[1]).endswith(".py"):
+                raise RuntimeError("unsupported Python child")
+            role = next(sequence)
+            (folder / f"{role}.pending").touch(exist_ok=False)
+            self._cli = dict(role=role)
+            try:
+                wait_for(folder / f"{role}.start")
+                if os.name == "nt":
+                    self._job_name = os.environ["AT_JOB"] + "L" + str(role)
+                command = [sys.executable, "-I", "-S", "-B", __file__, str(folder), str(role),
+                           "script", os.environ["AT_INTERPRETER_ROOT"], *args[1:]]
+                super().__init__(command, *positional, **kwargs)
+                if os.name == "nt":
+                    publish(folder / f"{role}.launcher", self._cli)
+            except BaseException as exc:
+                startup_error(folder, role, "launch", exc, self._cli)
+                raise
+
+    subprocess.Popen = ScriptProcess
+
+
+def main(role, identity=None):
     folder, _, operation, *args = sys.argv[1:]
     folder = Path(folder)
     if operation == "probe":
         diagnostic(role, "start")
-    source = check_runtime(role)
-    check_interpreter(role, operation, args)
-    identity = {"pid": os.getpid(), "role": role}
+    from contextlib import redirect_stderr
+    from io import StringIO
+    # Do not mix management diagnostics with the application's captured CLI output.
+    with redirect_stderr(StringIO() if operation == "script" else sys.stderr):
+        source = check_runtime(role)
+        check_interpreter(role, operation, args)
+    if identity is None:
+        identity = {"pid": os.getpid(), "role": role}
     if os.name == "nt":
         sys.path.insert(0, str(Path(__file__).resolve().parent))
         from windows_job import join_runtime
         sys.path.pop(0)
-        identity["created_filetime"] = join_runtime(os.environ["AT_JOB"] + str(role))
+        if operation == "script":
+            prefix = os.environ["AT_JOB"]
+            identity["created_filetime"] = join_runtime(prefix + str(role), parent=prefix + "0",
+                                                       status=identity)
+        else:
+            identity["created_filetime"] = join_runtime(os.environ["AT_JOB"] + str(role))
         if operation == "probe":
             diagnostic(role, "joined")
     else:
@@ -190,9 +258,9 @@ def main(role):
         listener.bind(("127.0.0.1", 0))
         listener.listen()
         identity["port"] = listener.getsockname()[1]
-    ready = folder / str(role)
-    ready.with_suffix(".tmp").write_text(json.dumps(identity), encoding="ascii")
-    ready.with_suffix(".tmp").replace(ready)
+    if operation == "script":
+        identity["ready_ns"] = time.perf_counter_ns()
+    publish(folder / str(role), identity)
     wait_for(folder / f"{role}.go")
 
     if operation == "venv":
@@ -212,7 +280,32 @@ def main(role):
                            stdout=subprocess.DEVNULL, stderr=sys.stderr, check=True, timeout=90)
         return
 
-    packages = check_site(Path(args.pop(0)), empty=operation == "seed")
+    target = Path(args.pop(0))
+    with redirect_stderr(StringIO() if operation == "script" else sys.stderr):
+        packages = check_site(target, empty=operation == "seed")
+    if operation == "pytest":
+        os.environ["AT_INTERPRETER_ROOT"] = str(target)
+        guard_scripts(folder)
+        # pytest's optional *current shortcuts are links into tmp_path.
+        # Keep the Windows no-link policy even on hosts with symlink rights.
+        scratch = Path(os.environ["TEMP"])
+
+        def avoid_shortcuts(event, args):
+            if event == "os.symlink":
+                dest = Path(os.fsdecode(args[1]))
+                if dest.is_relative_to(scratch) and dest.name.endswith("current"):
+                    raise PermissionError("temporary links disabled")
+
+        sys.addaudithook(avoid_shortcuts)
+        sys.path.insert(0, os.getcwd())
+        sys.argv = ["pytest", *args]
+        runpy.run_module("pytest", run_name="__main__", alter_sys=True)
+        return
+    if operation == "script":
+        sys.path.insert(0, str(Path(args[0]).resolve().parent))
+        sys.argv = args
+        runpy.run_path(args[0], run_name="__main__")
+        return
     if operation == "seed":
         # Use ensurepip's bundled wheel in this very process. No unguarded
         # ensurepip subprocess and no package installation in the manager.
@@ -242,6 +335,17 @@ def run_pip(args):
 
 def run():
     role = int(sys.argv[2])  # pip replaces sys.argv and may then raise.
+    if sys.argv[3:4] == ["script"]:
+        folder = Path(sys.argv[1])
+        identity = dict(pid=os.getpid(), role=role)
+        try:
+            main(role, identity)
+        except BaseException as exc:
+            if (folder / f"{role}.go").exists():
+                raise  # Preserve the application exception or SystemExit unchanged.
+            startup_error(folder, role, "before_ready", exc, identity)
+            raise SystemExit(125) from None
+        return
     try:
         main(role)
     except Exception as exc:

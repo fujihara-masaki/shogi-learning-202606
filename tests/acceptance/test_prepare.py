@@ -97,6 +97,9 @@ class Preparation(unittest.TestCase):
         self.addCleanup(self.temporary.cleanup)
         return Path(self.temporary.name).resolve()
 
+    def make_origin(self):
+        return fixture(self.origin, self.materials)
+
     def setUp(self):
         self.local = self.create_local()
         self.root = self.local / "ShogiAT"
@@ -105,7 +108,7 @@ class Preparation(unittest.TestCase):
         self.previous = self.local / "既存 受入"
         self.normal.mkdir()
         self.previous.mkdir()
-        self.pr, self.tree, self.files = fixture(self.origin, self.materials)
+        self.pr, self.tree, self.files = self.make_origin()
         self.enterContext(patch.dict(os.environ, LOCALAPPDATA=str(self.local)))
         if os.name != "nt":
             self.enterContext(patch.object(reviews, "current_user", return_value=USER))
@@ -147,7 +150,10 @@ class Preparation(unittest.TestCase):
         self.assertEqual(cwd, Path.cwd())
         self.assertEqual(code, expected, text)
         self.assertNotIn(SECRET, text)
-        self.assertIn(prepare.UNTESTED, text)
+        if self.option == "-RunCommon4":
+            self.assertIn("共通5工程未完了／受入未判定", text)
+        else:
+            self.assertIn(prepare.UNTESTED, text)
         if not save:
             return text
         directory, = set(self.root.glob("runs/*")) - before
@@ -155,7 +161,8 @@ class Preparation(unittest.TestCase):
         self.assertEqual(data, json.loads((directory / "ledger.json").read_text(encoding="utf-8")))
         self.assertEqual(data["exit_code"], code)
         self.assertEqual(data["acceptance"], "未判定")
-        self.assertFalse(data["automatic_tests"] or data["execution_allowed"])
+        if self.option != "-RunCommon4":
+            self.assertFalse(data["automatic_tests"] or data["execution_allowed"])
         self.assertNotIn(SECRET, json.dumps(data))
         self.assertNotIn(reviews.current_user() or USER, json.dumps(data))
         md = (directory / "result.md").read_text(encoding="utf-8")
@@ -445,8 +452,10 @@ class Preparation(unittest.TestCase):
         with patch.dict(os.environ, {k: SECRET for k in keys}):
             env = children.environment(self.local, Path(sys.executable))
             raw = subprocess.check_output([sys.executable, "-I", "-S", "-B", "-c",
-                                           "import os; print(list(os.environ.values()))"], env=env)
-            self.assertNotIn(SECRET.encode(), raw)
+                                           "import os; print(any(k in os.environ for k in " + repr(keys) + "))"],
+                                          cwd=self.local, env=env)
+            self.assertEqual(raw.strip(), b"False")
+            self.assertFalse((self.local / "%SystemDrive%").exists())
 
     def test_protection_and_listener_takeover(self):
         self.check_guards(inject_failures=True)

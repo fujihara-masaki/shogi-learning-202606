@@ -22,6 +22,8 @@ POLICY = {"index": "https://pypi.org/simple", "wheels": "https://files.pythonhos
           "method": "bundled pip / wheels with hashes / npm ci --ignore-scripts / local install chromium"}
 FINISHED = "依存準備完了"
 MODE = "依存準備"
+COMMON = "共通4工程"
+SUCCESS = "AT2c 4工程成功"
 
 
 def read(path):
@@ -72,7 +74,7 @@ def npm_plan(frontend, platform, arch):
     return planned
 
 
-def installed_npm(frontend, expected):
+def installed_npm(frontend, expected, generated=()):
     modules = frontend / "node_modules"
     lock = read(frontend / "package-lock.json")["packages"]
     actual = read(modules / ".package-lock.json")["packages"]
@@ -86,7 +88,7 @@ def installed_npm(frontend, expected):
         versions[path] = info["version"]
     for folder in [modules, *modules.rglob("node_modules")]:
         for child in folder.iterdir():
-            if child.name in (".bin", ".package-lock.json"):
+            if child.name in (".bin", ".package-lock.json") or child in generated:
                 continue
             for package in child.iterdir() if child.name.startswith("@") else [child]:
                 require(package.relative_to(frontend).as_posix() in expected, "予定外の npm パッケージ", 2)
@@ -176,8 +178,8 @@ def history_key(data, directory, run):
     if (data["id"] != directory.name or data["repo_id"] != run.data["repo_id"]
             or data["repository"] != run.data["repository"]
             or type(data["pr"]) is not int or data["pr"] <= 0
-            or data["mode"] not in ("準備のみ", MODE)
-            or ("dependencies" in data) != (data["mode"] == MODE)
+            or data["mode"] not in ("準備のみ", MODE, COMMON)
+            or ("dependencies" in data) != (data["mode"] in (MODE, COMMON))
             or not isinstance(data["children"], list)
             or any(not isinstance(child, dict) for child in data["children"])):
         raise ValueError
@@ -197,7 +199,7 @@ def comparable(directory, run):
     data = read(directory / "ledger.json")
     key = history_key(data, directory, run)
     result = directory / "result.json"
-    if key != (MODE, run.data["pr"]):
+    if key[0] == "準備のみ" or key[1] != run.data["pr"]:
         # A failed publish may have left no result, or an earlier
         # attempt. Never accept conflicting identities or stop states.
         try:
@@ -209,7 +211,25 @@ def comparable(directory, run):
         return None
     if data != read(result) or type(data["exit_code"]) is not int:
         raise ValueError
-    if data["recording"] == "確定" and data["exit_code"] in (2, 3, 5):
+    if key[0] == COMMON:
+        if data["recording"] != "確定" or data["exit_code"] not in (0, 2, 3, 4, 5, 8):
+            raise ValueError
+        if not data["dependencies"].get("verified"):
+            if data["exit_code"] not in (2, 3, 5):
+                raise ValueError
+            return None
+        if not data["exit_code"] and (data["decision"] != SUCCESS or not data["automatic_tests"]
+                                      or data["first_failure"] is not None):
+            raise ValueError
+        if data["exit_code"] and not data["first_failure"]:
+            raise ValueError
+        # Reuse dependency facts only. Never merge individual test results.
+        for name in ("pytest", "Vitest", "lint", "build"):
+            detail = data["stages"][name]
+            if not data["exit_code"] and (detail["state"] != "完了" or detail["process_exit"] != 0
+                                          or not detail["count"] or detail["skipped"] != 0):
+                raise ValueError
+    elif data["recording"] == "確定" and data["exit_code"] in (2, 3, 5):
         return None
     if data["expected"] != run.data["expected"]:
         # A different version of this PR needs independent agreement
@@ -219,7 +239,7 @@ def comparable(directory, run):
         if first["approval"] == "有効" and data["expected"] == dict(observed, tree=first["tree"]):
             return None
         raise ValueError
-    if data["recording"] != "確定" or data["exit_code"] != 0:
+    if data["recording"] != "確定" or (key[0] == MODE and data["exit_code"] != 0):
         raise ValueError
     return data
 
@@ -237,9 +257,10 @@ def previous(run):
             if data is None:
                 continue
             storage.validate(directory / "result.md", directory=False)
-            if (data["decision"] != FINISHED or data["stop"] != "終了確認済み"
+            label = FINISHED if data["mode"] == MODE else data["decision"]
+            if (data["decision"] != label or data["stop"] != "終了確認済み"
                     or type(data["started_ns"]) is not int or data["started_ns"] >= run.data["started_ns"]
-                    or FINISHED not in (directory / "result.md").read_text(encoding="utf-8")):
+                    or label not in (directory / "result.md").read_text(encoding="utf-8")):
                 raise ValueError
             info = data["dependencies"]
             if (data["scope"] != run.data["scope"] or info["policy"] != POLICY

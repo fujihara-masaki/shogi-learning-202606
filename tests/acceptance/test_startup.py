@@ -215,8 +215,8 @@ class InterpreterTests(unittest.TestCase):
 
 
 class WindowsOrderTests(unittest.TestCase):
-    def exercise(self, *, expected=3, preflight=False, problem="probe", outcome="ok",
-                 order=("other", "seed", "probe")):
+    def exercise(self, *, expected=3, preflight=False, powershell=False, node=False,
+                 problem="probe", outcome="ok", order=("other", "seed", "probe")):
         import windows_suite
         from contextlib import redirect_stdout
 
@@ -240,7 +240,7 @@ class WindowsOrderTests(unittest.TestCase):
         suite = unittest.TestSuite([unittest.TestSuite(case(name) for name in order)])
         with redirect_stdout(io.StringIO()):
             result = windows_suite.check(suite, expected, unittest.TextTestRunner(stream=io.StringIO()),
-                                         preflight_only=preflight)
+                                         preflight_only=preflight, powershell_only=powershell, node_only=node)
         return result, seen
 
     def test_probe_first_once(self):
@@ -249,6 +249,32 @@ class WindowsOrderTests(unittest.TestCase):
 
     def test_preflight_only_stops_after_two(self):
         self.assertEqual(self.exercise(expected=None, preflight=True), (True, ["probe", "seed"]))
+
+    def test_powershell_only_requires_both_entrances(self):
+        first = "test_inquiry.InquiryTests.test_windows_ps1"
+        second = "test_python_setup.ProjectVenvTests.test_windows_ps1_reuses_same_root_selection_as_cmd"
+
+        def run(order=("other", second, first), **kwargs):
+            return self.exercise(expected=None, powershell=True, order=order, **kwargs)
+
+        self.assertEqual(run(), (True, [first, second]))
+        for order in ((first,), (second,), (first, first, second)):
+            self.assertEqual(run(order), (False, []))
+        for outcome in ("fail", "skip", "error"):
+            self.assertEqual(run(problem=first, outcome=outcome), (False, [first]))
+            self.assertEqual(run(problem=second, outcome=outcome), (False, [first, second]))
+
+    def test_node_only_requires_one_success_and_stops(self):
+        name = "test_common4.RealProcesses.test_node_worker_interruption"
+
+        def run(order=("other", name, "probe"), outcome="ok"):
+            return self.exercise(expected=None, node=True, order=order, problem=name, outcome=outcome)
+
+        self.assertEqual(run(), (True, [name]))
+        self.assertEqual(run(("other",)), (False, []))
+        self.assertEqual(run((name, name)), (False, []))
+        for outcome in ("fail", "skip", "error"):
+            self.assertEqual(run(outcome=outcome), (False, [name]))
 
     def test_failed_or_skipped_probe_blocks_rest(self):
         for outcome in ("fail", "skip", "error"):

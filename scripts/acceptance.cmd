@@ -7,6 +7,11 @@ set "second=%~2"
 set "third=%~3"
 set "extra=%~4"
 if defined extra goto usage
+rem Distinguish an empty quoted argument from an omitted argument.
+if not [%4]==[] goto usage
+if defined third goto argsChecked
+if not [%3]==[] goto usage
+:argsChecked
 set "atChcp=%SystemRoot%\System32\chcp.com"
 set "atFile=%LOCALAPPDATA%\ShogiAT\python.txt"
 set "atPython="
@@ -51,7 +56,7 @@ if "!first!"=="-ShowPython" (
     "!atPython!" -I -S -B "!atTool!" "!first!" "!second!"
 )
 set "rc=!errorlevel!"
-for %%C in (0 2 3 5 6 7) do if "!rc!"=="%%C" exit /b %%C
+for %%C in (0 2 3 4 5 6 7 8) do if "!rc!"=="%%C" exit /b %%C
 echo Python failed to start or stopped unexpectedly. 1>&2
 goto missing
 

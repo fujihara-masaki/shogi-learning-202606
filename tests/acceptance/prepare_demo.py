@@ -2,12 +2,12 @@
 import os
 import sys
 import tempfile
-import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from test_prepare import Preparation
 from prepare import report
+import drill_cache
 
 
 class Drill(Preparation):
@@ -35,8 +35,7 @@ class Drill(Preparation):
 
 
 if __name__ == "__main__":
-    result = unittest.TextTestRunner().run(Drill())
-    if not result.wasSuccessful() or result.skipped:
+    if not drill_cache.run(Drill(), "B AT2a"):
         print("練習未完了・判定不能。証拠を保全してください。")
         sys.exit(3)
     print("練習完了  独立コピー2件・追加承認0回・新所有者保護・保護対象不変")

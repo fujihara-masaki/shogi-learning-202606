@@ -2,6 +2,7 @@
 import io
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -87,6 +88,32 @@ def install_pr92_responses(program, pr, files):
         f"responses = {pr92_responses(pr, files)!r}\n"
         "github_read.get = lambda path: (responses[path], '')\n"
         + program.read_text(encoding="utf-8"), encoding="utf-8")
+
+
+UNAPPROVED_MODES = (
+    ([], 0), (["-PlanOnly"], 0), (["-ReviewAndRun"], 2), (["-RevokeReview"], 2),
+    (["-PrepareOnly"], 2), (["-PrepareDependencies"], 2), (["-RunCommon4"], 2),
+)
+
+
+def check_common_hold(case, directory, result):
+    """Exit 2 alone also matches a CLI usage error. Require a committed hold."""
+    case.assertEqual(result["id"], directory.name)
+    case.assertEqual(result["pr"], 92)
+    case.assertEqual(result["mode"], "共通4工程")
+    case.assertEqual(result["exit_code"], 2)
+    case.assertEqual(result["approval"], "未登録")
+    case.assertIsNone(result["review_id"])
+    case.assertEqual(result["decision"], "保留")
+    case.assertEqual(result["stop"], "起動なし")
+    case.assertIs(result["automatic_tests"], False)
+    case.assertIs(result["execution_allowed"], False)
+    case.assertEqual(result["children"], [])
+    case.assertEqual(result["dependencies"], {})
+    for name in ("独立 clone", "pip 導入", "pytest", "Vitest", "lint", "build"):
+        case.assertEqual(result["stages"][name]["state"], "未実施")
+    case.assertEqual(result["recording"], "確定")
+    case.assertEqual((directory / "result.json").read_bytes(), (directory / "ledger.json").read_bytes())
 
 
 def review(head=FINAL):
@@ -554,6 +581,20 @@ class InquiryTests(FixedResponses):
     def test_isolated_entry_points(self):
         self.check_entry("python")
 
+    def test_powershell_argument_filter(self):
+        # Exercise the shipped case-sensitive rule even on hosts without PowerShell.
+        source = (SCRIPTS / "acceptance.ps1").read_text(encoding="utf-8-sig")
+        pattern, = re.findall(r"-cmatch '([^']+)'", source)
+        rule = re.compile(pattern.replace(r"\z", r"\Z"))  # .NET / Python strict end
+        for options, _ in UNAPPROVED_MODES:
+            with self.subTest(options=options):
+                args = ["-PR", "92", *options]
+                forwarded = [value if rule.search(value) else "-Invalid" for value in args]
+                self.assertEqual(forwarded, args)
+                self.assertEqual(inquiry.parse(forwarded), (92, options[0] if options else "-PlanOnly"))
+        for value in ("", "-RunCommon44", "-runcommon4", "-RunCommon4\n"):
+            self.assertIsNone(rule.search(value), value)
+
     @unittest.skipUnless(os.name == "nt", "Windows cmd.exe が必要")
     def test_windows_cmd(self):
         self.check_entry("cmd")
@@ -574,24 +615,43 @@ class InquiryTests(FixedResponses):
         (cwd / "reviews").mkdir()
         (cwd / "reviews" / "R1.json").write_text(SECRET, encoding="utf-8")
         if launcher == "cmd":
-            entry = [os.environ["ComSpec"], "/d", "/c", str(scripts / "acceptance.cmd")]
+            entry = [str(scripts / "acceptance.cmd")]
         elif launcher == "ps1":
             entry = ["powershell.exe", "-NoProfile", "-NonInteractive", "-File",
                      str(scripts / "acceptance.ps1")]
         else:
             entry = [sys.executable, "-I", "-S", "-B", str(program.parent)]
-        for args, expected in ((["-PR", "92", "-PlanOnly"], 0), (["-PR", "92"], 0),
-                               (["-PR", "0"], 2), (["-PR", "92", "-Manual"], 2),
-                               (["-PR", "92", "-ReviewAndRun"], 2),
-                               (["-PR", "92", "-RevokeReview"], 2),
-                               (["-PR", "92", "-PrepareOnly"], 2),
-                               (["-PR", "92", "-PrepareDependencies"], 2)):
+        runs = self.root / "runs"
+
+        def invoke(args, expected):
+            command = entry + args
+            if launcher == "cmd":
+                # cmd /s /c strips one outer pair. Preserve both the spaced path and "".
+                prefix = subprocess.list2cmdline([os.environ["ComSpec"], "/d", "/s", "/c"])
+                command = f'{prefix} "{subprocess.list2cmdline(command)}"'
+            proc = subprocess.run(command, cwd=cwd, env=env,
+                                  input=b"y\n", capture_output=True, timeout=20)
+            self.assertEqual(proc.returncode, expected, proc.stderr)
+
+        for args in (["-PR", "0"], ["-PR", "92", "-Manual"], ["-PR", "92", "-RunCommon"],
+                     ["-PR", "92", "-RunCommon44"], ["-PR", "92", "-runcommon4"], ["-PR", "92", ""],
+                     ["-PR", "92", "-RunCommon4", "-RunCommon4"], ["-PR", "92", "-RunCommon4", "-PlanOnly"]):
             with self.subTest(args=args):
-                proc = subprocess.run(entry + args, cwd=cwd, env=env,
-                                      input=b"y\n", capture_output=True, timeout=20)
-                self.assertEqual(proc.returncode, expected, proc.stderr)
+                before = set(runs.glob("*"))
+                invoke(args, 2)
+                self.assertEqual(set(runs.glob("*")), before)
+        for options, expected in UNAPPROVED_MODES:
+            args = ["-PR", "92", *options]
+            with self.subTest(args=args):
+                before = set(runs.glob("*"))
+                invoke(args, expected)
+                added = set(runs.glob("*")) - before
+                self.assertEqual(len(added), 1)
+                if options == ["-RunCommon4"]:
+                    directory, = added
+                    check_common_hold(self, directory, json.loads((directory / "result.json").read_bytes()))
         reports = list(self.root.glob("runs/*/result.json"))
-        self.assertEqual(len(reports), 6)
+        self.assertEqual(len(reports), 7)
         self.assertFalse((self.root / "work").exists())
         for file in reports:
             result = json.loads(file.read_text(encoding="utf-8"))

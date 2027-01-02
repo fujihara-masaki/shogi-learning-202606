@@ -6,6 +6,7 @@ import subprocess
 import sys
 from pathlib import Path
 
+import cache_audit
 import children
 import python_process
 import resolution as res
@@ -66,6 +67,7 @@ class Install:
         self.browsers = copy.work / "browsers"
         self.logs = self.run.directory / "logs"
         self.tmp = copy.work / "dependencies"
+        self.audit = None
         self.generated = []
         self.planned = {}
         self.actual = {}
@@ -109,14 +111,14 @@ class Install:
             if name == "probe":
                 with (self.logs / (number + ".log")).open("xb") as errors:
                     python_process.probe(exe, cwd, self.env, entry, self.run.checkpoint, folder,
-                                         before_release=self.guard, errors=errors)
+                                         before_release=self.guard, audit=self.audit, errors=errors)
                 return
             path = self.logs / (number + ".out")
             with path.open("xb") as output, (self.logs / (number + ".log")).open("xb") as errors:
                 if kind in ("python", "manager"):
                     launch = python_process.managed(exe, name, [self.venv, *args], cwd, self.env,
                                                     entry, self.run.checkpoint, folder,
-                                                    before_release=self.guard, output=output, errors=errors)
+                                                    before_release=self.guard, audit=self.audit, output=output, errors=errors)
                 else:
                     argv = npm_command(self.env, exe, args) if kind == "npm" else [exe, *args]
                     launch = children.managed(argv, cwd, self.env, entry, self.run.checkpoint,
@@ -144,6 +146,8 @@ class Install:
         self.info.update(policy=res.POLICY, inputs=res.INPUTS)
         res.inputs(self.repo)
         self.prior = res.previous(self.run)
+        if self.prior and self.data["mode"] == res.COMMON:
+            self.data["previous_run"] = self.prior[1]
         self.info["free_before"] = free(self.copy.work, SPACE)
         self.node, self.npm = node_tools()
         for folder in (self.tmp, self.logs):
@@ -152,6 +156,11 @@ class Install:
         for name in ("user.npmrc", "global.npmrc"):
             (self.tmp / name).touch(exist_ok=False)
         self.env = environment(self.tmp, self.node, self.browsers)
+        if os.name == "nt":
+            marks = cache_audit.isolate(self.tmp, self.env)
+            self.audit = cache_audit.Watch(self.tmp, self.env, marks, copy=self.repo)
+            self.info["cache_checks"] = self.audit.rows
+            self.audit.sample("initial")
         self.gate()
         node, npm, platform, arch = self.tools()
         major, minor, *_ = res.numeric(node)
@@ -244,7 +253,8 @@ class Install:
         self.check_npm()
 
     def check_npm(self):
-        self.actual["npm"] = res.installed_npm(self.front, self.planned["npm"])
+        self.actual["npm"] = res.installed_npm(
+            self.front, self.planned["npm"], getattr(self, "caches", ()))
         require(res.browser_info(self.front) == BROWSER, "ブラウザ版不一致", 2)
         self.cli = self.front / "node_modules/playwright/cli.js"
         storage.validate(self.cli, directory=False)

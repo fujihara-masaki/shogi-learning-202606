@@ -13,6 +13,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 import dependencies_demo
+import cache_audit
 import test_prepare
 import dependencies as deps
 import listeners
@@ -581,11 +582,22 @@ class ReleaseChecks(unittest.TestCase):
 
 class ActualPython(unittest.TestCase):
     """Run the same controller, manager and fresh target venv used for installation."""
-    def setUp(self):
+    def setUp(self, *, monitor=False, diagnostic=None):
         # Preserve stderr and ready evidence if the handshake fails.
         tmp = self.tmp = tempfile.TemporaryDirectory(prefix="AT2b 子孫 ", delete=False)
         self.folder = Path(tmp.name).resolve()
         self.env = deps.environment(self.folder, Path(sys.executable), self.folder / "browsers")
+        self.audit = None
+        if monitor:
+            print("CLI 確認先（ローカル限定）", self.folder, flush=True)
+        if os.name == "nt" or monitor:
+            if diagnostic == "missing_drive":
+                del self.env["SystemDrive"]
+            guard = diagnostic in (None, "guarded")
+            marks = cache_audit.isolate(self.folder, self.env, guard=guard) if os.name == "nt" else {}
+            self.audit = cache_audit.Watch(self.folder, self.env, marks, copy=Path.cwd(),
+                                           normal=monitor and os.name == "nt", diagnostic=diagnostic)
+            self.audit.sample("initial")
         venv = self.folder / ".venv"
         venv.mkdir()
         if os.name != "nt":
@@ -593,7 +605,7 @@ class ActualPython(unittest.TestCase):
         self.python = venv / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
         entry = self.creator = {}
         with python_process.managed(sys.executable, "venv", [venv], self.folder, self.env, entry,
-                                    lambda: None, self.folder / "create", before_release=lambda: None) as child:
+                                    lambda: None, self.folder / "create", before_release=lambda: None, audit=self.audit) as child:
             self.assertEqual(child.wait(timeout=60), 0)
         self.assertTrue(entry["stopped"], entry)
         storage.validate(self.python, directory=False)
@@ -656,11 +668,11 @@ class ActualPython(unittest.TestCase):
         self.exercise("normal")
 
     def venv_command(self, command, *args, expected=0):
-        entry = {}
+        entry = self.last_command = {}
         folder = self.folder / (command if not expected else command + "-failure")
         with python_process.managed(self.python, command, [self.python.parent.parent, *args],
                                     self.folder, self.env, entry, lambda: None, folder,
-                                    before_release=lambda: None) as child:
+                                    before_release=lambda: None, audit=self.audit) as child:
             output, _ = child.communicate(timeout=90)
             self.assertEqual(child.returncode, expected)
         self.assertTrue(entry["stopped"] and entry["launcher_stopped"], entry)

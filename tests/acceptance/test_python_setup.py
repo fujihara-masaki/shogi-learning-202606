@@ -14,7 +14,7 @@ from unittest.mock import patch
 SCRIPTS = Path(__file__).resolve().parents[2] / "scripts"
 sys.path.insert(0, str(SCRIPTS / "acceptance"))
 import python_setup
-from test_inquiry import FILES, install_pr92_responses, pull
+from test_inquiry import FILES, UNAPPROVED_MODES, check_common_hold, install_pr92_responses, pull
 
 
 class SetupTests(unittest.TestCase):
@@ -199,13 +199,15 @@ class ProjectVenvTests(unittest.TestCase):
     def check_inquiries(self, entry):
         summaries = []
         runs = self.setting.parent / "runs"
-        for options, code in (([], 0), (["-PlanOnly"], 0),
-                              (["-ReviewAndRun"], 2), (["-RevokeReview"], 2), (["-PrepareOnly"], 2),
-                              (["-PrepareDependencies"], 2)):
+        for options, code in UNAPPROVED_MODES:
             before = set(runs.glob("*"))
             self.launch([*entry, "-PR", "92", *options], expected=code, input=b"")
-            directory, = set(runs.glob("*")) - before
+            added = set(runs.glob("*")) - before
+            self.assertEqual(len(added), 1, options)
+            directory, = added
             result = json.loads((directory / "result.json").read_text(encoding="utf-8"))
+            if options == ["-RunCommon4"]:
+                check_common_hold(self, directory, result)
             self.assertEqual(result["exit_code"], code)
             self.assertEqual(result["decision"], "照会" if code == 0 else "保留")
             self.assertEqual(result["approval"], "未登録")
@@ -214,6 +216,7 @@ class ProjectVenvTests(unittest.TestCase):
             self.assertFalse(result["automatic_tests"] or result["execution_allowed"])
             summaries.append((result["mode"], result["decision"], result["reason"], result["next"]))
         self.assertFalse((self.setting.parent / "reviews").exists())
+        self.assertFalse((self.setting.parent / "work").exists())
         return summaries
 
     def test_venv_python_save_and_fresh_process(self):
