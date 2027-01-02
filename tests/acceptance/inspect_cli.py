@@ -92,7 +92,8 @@ def inspect(mode, root):
             entry = data
         show("controller", entry, "role pid phase exit_code in_job job_active launcher_stopped runtime_jobs_empty "
              "launcher_jobs_empty stopped runtime_problem primary_control_failure missing_notification "
-             "runtime_stop_seconds runtime_timeout api_error stop_error startup_error drill_failure cache_error")
+             "runtime_stop_limit runtime_stop_seconds runtime_timeout runtime_timeout_phase "
+             "api_error stop_error startup_error drill_failure cache_error")
         show("counts", entry, "pending_count expected_interpreters observed_interpreters verified_interpreters "
              "released_interpreters stopped_interpreters observed_launchers verified_launchers "
              "resumed_launchers stopped_launchers")
@@ -105,8 +106,11 @@ def inspect(mode, root):
         for event in entry.get("timeline", []):
             show("timeline", event, "role step ns")
         rows = entry.get("cache_checks") or data.get("dependencies", {}).get("cache_checks", [])
+        if rows and not any("normal" in row for row in rows):
+            print("通常領域は工程別には未測定。練習前後の cache-comparison.json は別記録です")
         for row in rows:
-            show("cache", row, "stage ns condition launcher launcher_created runtimes created stopped findings normal")
+            show("cache", row, "stage ns condition launcher launcher_created runtimes created stopped "
+                 "findings normal_scope normal")
         if not rows:
             print("cache checks unavailable")
         if not folder.is_dir():

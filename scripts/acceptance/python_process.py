@@ -316,6 +316,11 @@ class ScriptGate:
                         for i, item in enumerate(entry["interpreters"])))
 
 
+def runtime_timeout(entry, phase):
+    entry["runtime_timeout"] = True
+    entry.setdefault("runtime_timeout_phase", phase)
+
+
 def stopped_windows(jobs, handles, records, expected, entry, launchers=(), launcher_jobs=(), *, deadline=None):
     import windows_job as win
 
@@ -342,10 +347,11 @@ def stopped_windows(jobs, handles, records, expected, entry, launchers=(), launc
                 item["same_creation"] = win.created(handle) == item.get("created_filetime")
                 ms = max(0, int((deadline - time.monotonic()) * 1000))
                 item["signaled"] = win.exited(handle, ms)
-                if not item["signaled"]:
-                    entry["runtime_timeout"] = True
+                on_time = time.monotonic() <= deadline
+                if not item["signaled"] or not on_time:
+                    runtime_timeout(entry, "handles")
                 item["stopped"] = (item.get("verified", False) and item["same_pid"] and item["same_creation"]
-                                   and item["signaled"] and time.monotonic() <= deadline)
+                                   and item["signaled"] and on_time)
                 if "port" in item:
                     item["released"] = item["pid"] not in win.listener_pids(item["port"])
                     stopped &= item["released"]
@@ -358,8 +364,8 @@ def stopped_windows(jobs, handles, records, expected, entry, launchers=(), launc
             while True:
                 state["active"] = job.active()
                 left = deadline - time.monotonic()
-                if left <= 0:
-                    entry["runtime_timeout"] = True
+                if left < 0 or (left == 0 and state["active"]):
+                    runtime_timeout(entry, "jobs")
                     stopped = False
                     break
                 if not state["active"]:
@@ -385,6 +391,7 @@ def finish_python(entry, jobs, handles, expected, gate):
     if jobs:
         started = time.monotonic()
         deadline = started + children.STOP_SECONDS
+        entry.update(runtime_stop_limit=children.STOP_SECONDS, runtime_timeout=False)
         trace(entry, None, "stop_jobs")
         confirmed = stopped_windows(jobs, handles, records, entry["expected_interpreters"], entry,
                                     gate.launchers if gate else (), gate.launcher_jobs if gate else (),
@@ -403,17 +410,24 @@ def finish_python(entry, jobs, handles, expected, gate):
                      verified_launchers=sum(bool(i.get("verified")) for i in items),
                      resumed_launchers=sum(bool(i.get("resumed")) for i in items),
                      stopped_launchers=sum(bool(i.get("stopped")) for i in items))
+    if jobs and time.monotonic() > deadline:
+        runtime_timeout(entry, "jobs")
     try:
         consistent = not gate or gate.reconcile(deadline)
     finally:
         if jobs:
-            entry["runtime_stop_seconds"] = round(time.monotonic() - started, 3)
+            # Include the last directory scan and marker checks, even on error.
+            # The rounded display value cannot decide a deadline.
+            finished = time.monotonic()
+            if finished > deadline:
+                runtime_timeout(entry, "reconcile" if gate else "jobs")
+            entry["runtime_stop_seconds"] = round(finished - started, 3)
     expected = entry["expected_interpreters"]
     if not consistent or len(records) < expected:
         entry["runtime_problem"] = "before_ready" if len(records) < expected else "request_mismatch"
     elif entry["verified_interpreters"] != expected:
         entry["runtime_problem"] = "identity"
-    elif not confirmed or entry["stopped_interpreters"] != expected:
+    elif not confirmed or entry.get("runtime_timeout") or entry["stopped_interpreters"] != expected:
         entry["runtime_problem"] = "stop_after_ready"
     elif gate and jobs and (len(jobs) != expected or len(gate.launchers) != expected - 1
                             or len(gate.launcher_jobs) != expected - 1
@@ -458,7 +472,8 @@ def diagnosis(entry, operation, log):
             "released_interpreters", "stopped_interpreters", "in_job", "job_processes", "job_active",
             "runtime_problem", "observed_launchers", "verified_launchers", "resumed_launchers",
             "stopped_launchers", "launcher_jobs_empty", "primary_control_failure", "missing_notification",
-            "late_observation_error", "runtime_timeout", "runtime_stop_seconds", "startup_error")))
+            "late_observation_error", "runtime_timeout", "runtime_timeout_phase",
+            "runtime_stop_limit", "runtime_stop_seconds", "startup_error")))
         lines.extend("event " + json.dumps(event) for event in entry.get("timeline", []))
         lines.extend("startup " + json.dumps(event) for event in entry.get("startup_errors", []))
     for kind in ("interpreters", "cli_launchers", "runtime_jobs", "launcher_jobs"):

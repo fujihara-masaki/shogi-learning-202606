@@ -7,7 +7,7 @@ import runpy
 import sys
 import tempfile
 import unittest
-from contextlib import ExitStack, redirect_stderr, redirect_stdout
+from contextlib import ExitStack, nullcontext, redirect_stderr, redirect_stdout
 from pathlib import Path, PureWindowsPath
 from unittest.mock import Mock, patch
 
@@ -70,6 +70,106 @@ class CliJobs(unittest.TestCase):
         if len(self.entry["interpreters"]) == 1:
             self.enterContext(patch.object(controller.children, "STOP_SECONDS", 0.01))
         controller.finish_python(self.entry, self.jobs, self.handles, 1, self.gate)
+
+    def check_pending_deadline(self, seconds, expected, *, error=False):
+        self.ready()
+        clock = [1000.0]
+        glob = Path.glob
+
+        def delayed(path, pattern, *args, **kwargs):
+            if path == self.folder and pattern == "*.pending":
+                clock[0] += seconds
+                if error:
+                    raise OSError("scan failed")
+            return glob(path, pattern, *args, **kwargs)
+
+        with patch.object(controller.time, "monotonic", side_effect=lambda: clock[0]), \
+                patch.object(Path, "glob", delayed):
+            if error:
+                with self.assertRaisesRegex(OSError, "scan failed"):
+                    self.finish()
+            else:
+                self.finish()
+        self.assertTrue(self.entry["runtime_jobs_empty"])
+        self.assertTrue(self.entry["launcher_jobs_empty"])
+        self.assertEqual(self.entry["stopped"], expected)
+        self.assertEqual(bool(self.entry.get("runtime_timeout")), seconds > 5)
+        self.assertEqual(self.entry["runtime_stop_seconds"], round(seconds, 3))
+        if seconds > 5:
+            self.assertEqual(self.entry["runtime_timeout_phase"], "reconcile")
+            self.assertIn("runtime_timeout_phase=reconcile", controller.diagnosis(self.entry, "pytest", None))
+
+    def test_pending_scan_within_stop_budget(self):
+        self.check_pending_deadline(4.9, True)
+
+    def test_pending_scan_at_stop_budget(self):
+        self.check_pending_deadline(5, True)
+
+    def test_pending_scan_over_stop_budget(self):
+        self.check_pending_deadline(5.1, False)
+
+    def test_pending_scan_rounds_to_five_but_is_late(self):
+        self.check_pending_deadline(5.0001, False)
+
+    def test_pending_scan_exception_after_deadline_preserves_primary(self):
+        self.entry["primary_control_failure"] = {"phase": "verify", "role": 1}
+        self.check_pending_deadline(5.1, False, error=True)
+        self.assertEqual(self.entry["primary_control_failure"], {"phase": "verify", "role": 1})
+
+    def test_pending_scan_exception_within_budget_is_not_timeout(self):
+        self.check_pending_deadline(4.9, False, error=True)
+        self.assertNotIn("runtime_timeout_phase", self.entry)
+
+    def test_missing_notification_and_deadline_are_both_recorded(self):
+        self.request()
+        clock = [1.0]
+
+        def delay(seconds):
+            clock[0] += seconds + 0.01
+
+        with patch.object(controller.time, "monotonic", side_effect=lambda: clock[0]), \
+                patch.object(controller.time, "sleep", side_effect=delay):
+            self.finish()
+        self.assertEqual(self.entry["runtime_problem"], "before_ready")
+        self.assertEqual(self.entry["missing_notification"]["reason"], "no_error_at_deadline")
+        self.assertTrue(self.entry["runtime_timeout"])
+        self.assertFalse(self.entry["stopped"])
+
+    def test_late_reconcile_does_not_replace_handle_timeout(self):
+        self.ready()
+        self.win.exited.side_effect = lambda handle, ms: handle.value != 101
+        clock = [1000.0]
+        reconcile = self.gate.reconcile
+
+        def late(deadline):
+            clock[0] = deadline + 0.1
+            return reconcile(deadline)
+
+        with patch.object(controller.time, "monotonic", side_effect=lambda: clock[0]), \
+                patch.object(self.gate, "reconcile", late):
+            self.finish()
+        self.assertFalse(self.entry["stopped"])
+        self.assertEqual(self.entry["runtime_timeout_phase"], "handles")
+
+    def test_j_rejects_reconcile_timeout_and_keeps_controller(self):
+        self.check_pending_deadline(5.0001, False)
+        case = test_dependencies.ActualPython()
+        case.folder, case.python, case.env, case.audit = self.folder, self.folder / "python", {}, None
+
+        def launch(*args, **kwargs):
+            case.pytest_entry.update(self.entry)
+            return nullcontext()
+
+        with patch.object(controller, "managed", side_effect=launch), \
+                patch.object(cli_demo.common.Tests, "wait"), self.assertRaises(AssertionError):
+            try:
+                cli_demo.check_cli(case)
+            finally:
+                cli_demo.record(case, sys.exception())
+        saved = json.loads((self.folder / "controller.json").read_bytes())
+        self.assertFalse(saved["stopped"])
+        self.assertEqual(saved["runtime_timeout_phase"], "reconcile")
+        self.assertEqual(saved["runtime_stop_seconds"], 5.0)
 
     def test_role_uses_fresh_job_and_stops_both_handles(self):
         self.ready()
@@ -294,6 +394,7 @@ class CliJobs(unittest.TestCase):
         self.assertTrue(self.entry["runtime_jobs_empty"])
         self.assertFalse(self.entry["launcher_jobs_empty"] or self.entry["stopped"])
         self.assertTrue(self.entry["runtime_timeout"])
+        self.assertEqual(self.entry["runtime_timeout_phase"], "jobs")
 
     def test_verified_launcher_before_resume_and_child_open(self):
         self.win.member.side_effect = [True, False, False, True, False, False]

@@ -2,7 +2,6 @@
 import os
 import sys
 import tempfile
-import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -10,6 +9,7 @@ import test_prepare
 import prepare
 import resolution
 import storage
+import drill_cache
 
 
 def materials(root=None):
@@ -68,8 +68,7 @@ if __name__ == "__main__":
         sys.exit(0)
     if sys.argv[1:]:
         sys.exit("不明なオプション")
-    result = unittest.TextTestRunner().run(Drill())
-    if not result.wasSuccessful() or result.skipped:
+    if not drill_cache.run(Drill(), "B AT2b"):
         print("依存練習未完了。練習先の ShogiAT/runs で結果・台帳・ログを保全してください。")
         sys.exit(3)
     print("依存練習完了  実取得・追加承認0回・保護対象不変")

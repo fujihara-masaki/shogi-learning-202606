@@ -205,9 +205,11 @@ try {
 
 Windows では管理側が pytest の起動元と実 Python を別々に記録します。CLI の要求（`.pending`）ごとにランチャー用と実体用の空の Job を作り、台帳に記録してから起動を許可します（`.start`）。CLI ランチャーは [Windows の生成時 Job 指定](https://learn.microsoft.com/windows/win32/api/processthreadsapi/nf-processthreadsapi-updateprocthreadattribute) と一時停止を併用します。引き継ぐハンドルを標準入出力用に絞り、管理側は専用 Job 所属・PID・作成時刻を照合し、承認や保護先を再確認してから再開します。実 Python も role ごとの Job に登録して照合し、再確認後に対象スクリプトの実行を許可します（`.go`）。pytest Job の継承有無も記録します。
 
-[CPython の venv ランチャー](https://github.com/python/cpython/blob/v3.12.10/PC/launcher.c#L782-L818) は実 Python 用に独自の Job を作ります。[Windows の割当条件](https://learn.microsoft.com/windows/win32/api/jobapi2/nf-jobapi2-assignprocesstojobobject)によっては、すでに別の Job にいるプロセスを使用中の他の階層へ追加できません。実体を pytest Job に再割当しません。親 Job の照会と実体用 Job を開く処理は別々に記録します。実体通知前の失敗を含め、保持したハンドルの終了、全 Job の残存0、予定数との一致が必要です。実体・CLI ランチャーの停止要求から最後の通知照合まで共通の5秒を使います。
+[CPython の venv ランチャー](https://github.com/python/cpython/blob/v3.12.10/PC/launcher.c#L782-L818) は実 Python 用に独自の Job を作ります。[Windows の割当条件](https://learn.microsoft.com/windows/win32/api/jobapi2/nf-jobapi2-assignprocesstojobobject)によっては、すでに別の Job にいるプロセスを使用中の他の階層へ追加できません。実体を pytest Job に再割当しません。親 Job の照会と実体用 Job を開く処理は別々に記録します。実体通知前の失敗を含め、保持したハンドルの終了、全 Job の残存0、予定数との一致が必要です。実体・CLI ランチャーの停止要求から最後の通知照合まで共通の5秒を使います。通知ファイルの列挙・照合後にも、同じ期限と丸め前の単調時計を比較します。5秒ちょうどで全確認が完了すれば期限内です。5.0001秒は表示が5.0秒でも期限超過です。ファイル操作が戻るまでに超過した場合も停止未完了にします。
 
 子の `SystemDrive` は `SystemRoot` から設定します。依存と共通試験の専用領域で ProgramData、ALLUSERSPROFILE、LOCALAPPDATA、APPDATA、USERPROFILE を分けます。最初の3か所では、新規の私有領域内だけに空の通常ファイル `Microsoft/Windows` を先に作り、その下への `Caches` ディレクトリ生成を防ぎます。ファイルの同一性とサイズを検査します。OS の機能がこのディレクトリを必要とする場合は失敗する可能性があります。生成済み DB の削除、ACL 変更、無視設定、生成許容は行いません。
+
+通常の管理操作の工程別検査はコピーと専用領域が対象です。通常の ProgramData・LOCALAPPDATA 配下のキャッシュは未測定（`normal_scope=unmeasured`）です。下記の Windows 練習では J は工程別に、B の AT2a・AT2b と C は各練習の前後に別途比較します。
 
 Node 系は観測したプロセスのハンドル、PID、作成時刻、所属、終了と、短命な子孫も含む Job の残存数を確認します。停止要求から親の終了、Job 残存0、観測した全ハンドルの終了通知まで、単調時計で共通の5秒が上限です。各ハンドルの PID と作成時刻を照合します。Job が空になった時点で未通知のハンドルには期限の残りだけを使います。所有や観測が不確か、API 失敗、期限超過なら停止未完了です。再試験も整理も保留します。Job と独立コピーは同一ユーザーで動く任意のコードを隔離するサンドボックスではありません。
 
@@ -229,6 +231,8 @@ Node 系は観測したプロセスのハンドル、PID、作成時刻、所属
 - **A → P → N → J → B → C** の順です。head 更新後は再レビューし、旧版の合格を持ち越しません。ウィンドウ1で A（実 Python と同梱 pip）→ P（PowerShell 入口2件）→ N（実 Node.js 親子中断1件）→ J（実 pytest と CLI）。新しいウィンドウ2で B（専用全件と両練習）→ C（実取得と4工程）です。各段階で「完了」と同じ完全 SHA、終了0を確認してから次へ進みます。失敗、スキップ、取得不能、版違いがあればそこで停止します。
 
 ### A・P・N・J・B の共通ブロック
+
+このガイドの PR 番号と完全 SHA の入力には、再レビューした [#98 の本文](https://github.com/fujihara-masaki/shogi-learning-202606/pull/98) の最終 head を使います。PR 本文の共通ブロックと診断ブロックには値を埋め込んであります。対象の専用試験は331件です。前の版の SHA や J の出力は使用しません。
 
 ウィンドウ1に以下を貼り、続いて下の A の1行を実行します。J 合格後にウィンドウ2でも **この共通ブロック全体** を貼り直します。共通ブロック単独では試験を開始しません。A・P・N・J・B の各呼出しで空の新規フォルダーを作り、PR の head を毎回取得して期待 SHA・リモート先端・展開後の HEAD と固定3資材を照合します。
 
@@ -344,7 +348,7 @@ print(base64.b64encode(str(folder).encode('utf-8')).decode('ascii'))
             & $py -I -S -B .\tests\acceptance\cli_demo.py
             if ($LASTEXITCODE) { throw 'Python CLI 確認未完了。B に進まない' }
         } else {
-            & $py -I -S -B .\tests\acceptance\windows_suite.py --expected 313
+            & $py -I -S -B .\tests\acceptance\windows_suite.py --expected 331
             if ($LASTEXITCODE) { throw '専用テスト失敗・スキップ・件数不一致' }
             & $at2cCheck $d
             & $py -I -S -B .\tests\acceptance\prepare_demo.py
@@ -417,7 +421,7 @@ Store 版 Python 3.12 の実行イメージを確認し、毎回新しい専用 
 
 ### B の全件と練習
 
-「J 完了」後に表示された **`& $at2cRun B` で始まる1行全体** を控えます。ウィンドウ1を残し、一般権限の Windows PowerShell 5.1 で同じ既存プロジェクトのルートに **新しいウィンドウ2** を開きます。上の **A・P・N・J・B の共通ブロック** を貼り直してから、控えた1行を貼ります。J と同じ head、新しいウィンドウであることを確認します。行を手作りしたり、以前の版の行を流用したりしません。全313件合格後にだけ AT2a → AT2b の順で練習します。
+「J 完了」後に表示された **`& $at2cRun B` で始まる1行全体** を控えます。ウィンドウ1を残し、一般権限の Windows PowerShell 5.1 で同じ既存プロジェクトのルートに **新しいウィンドウ2** を開きます。上の **A・P・N・J・B の共通ブロック** を貼り直してから、控えた1行を貼ります。J と同じ head、新しいウィンドウであることを確認します。行を手作りしたり、以前の版の行を流用したりしません。全331件合格後にだけ AT2a → AT2b の順で練習します。
 
 ### C のみ
 
@@ -453,10 +457,12 @@ Store 版 Python 3.12 の実行イメージを確認し、毎回新しい専用 
 - A は `test_dependencies.ActualPython.test_python_normal` → `test_dependencies.ActualPython.test_bundled_pip_only_in_new_venv` の順に各1回、「先行試験 2 件成功」「A 完了」、終了0だけが合格です。実体の作成時刻一致、`in_job=True`、停止・孫の待受解放、専用 venv で `pip=absent` → `pip=local`、管理側不変を確認します。ランチャー Job の外でも実体用 Job が必須です。失敗なら依存取得・練習を行いません。`--probe-only` は診断用の1件です。
 - P は指定した2 ID と「先行試験 2 件成功」「P 完了」、終了0を確認します。固定応答の未承認 `-PR 92 -RunCommon4` は両入口とも終了2、新規 ID が各1件、全操作で入口ごとに7件です。試験内で「共通4工程・未登録・保留・起動なし」、自動試験・実行許可とも false、結果と最終台帳の一致を検査します。承認発行・コピー作成・依存取得・対象試験は0件。不正引数は終了2で新規記録0件です。
 - N は上記 ID、`Ran 1 test`、「先行試験 1 件成功（失敗・エラー・スキップ0件）」「親子の Job 所属・終了を確認、Job 残存0」「N 完了」、終了0を確認します。診断では親子とも `in_job`・`same_pid`・`same_creation`・`signaled`・`stopped` が true、`job_active=0`、`stop_ok`・`finish_ok` が true、`timed_out=false`、`errors` は空です。未検出・重複・失敗・エラー・スキップ・停止不明なら J に進みません。
-- J は「Store Python 3.12 実行イメージ確認済み」、新規 venv・同梱 pip・固定6 wheel、実 pytest 1件成功、CLI 3回の stdout・stderr・終了 0/7/0 一致を確認します。CLI ランチャーは3件、親を含む実 Python は予定・観測・照合・許可・停止が各4件です。双方の所属・同一性・終了、全 Job 残存0、隔離先のキャッシュ生成なし、通常キャッシュのメタデータ不変、Git・環境・現在位置不変、「J 完了」、J 自体の終了0が必要です。J 失敗時は B の実行行が出ません。
+- J は「Store Python 3.12 実行イメージ確認済み」、新規 venv・同梱 pip・固定6 wheel、実 pytest 1件成功、CLI 3回の stdout・stderr・終了 0/7/0 一致を確認します。CLI ランチャーは3件、親を含む実 Python は予定・観測・照合・許可・停止が各4件です。双方の所属・同一性・終了、全 Job 残存0、隔離先のキャッシュ生成なし、通常キャッシュのメタデータ不変、Git・環境・現在位置不変、「J 完了」、J 自体の終了0が必要です。J 失敗時は B の実行行が出ません。実体と CLI ランチャーの共通の停止期限は最後の通知照合まで5秒です。J・C とも `runtime_timeout=false` と `stopped=true` が必要です。Job 残存0だけでは合格になりません。
 - J は開始前、venv、seed、pip、pytest、各 CLI の要求・照合・終了、最終時点を記録します。通常の ProgramData・LOCALAPPDATA 配下の Microsoft/Windows/Caches は一覧・サイズ・更新時刻のみを比較します。`changed` は変化、`unknown` は未取得です。どちらも不変とみなさず J を止めます。失敗時も「CLI 確認先」の `controller.json`、`control`、stdout・stderr と確認用コピーを保全します。
-- B は先行2件＋残り311件で「専用テスト 313 件成功（先行2件を含む）」、重複・不足・失敗・エラー・スキップ0件。P の2件と N の1件も残りの中で各1回実行し、A・P・N・J の別実行は加算しません。専用全件直後、AT2a 後、AT2b 後も確認用コピーの追跡・ステージ・未追跡・無視はすべて0が必要です。AT2a は同じレビュー ID で独立コピー2件、元の待受の Job 所属、新所有者は Job 外で保護。AT2b は Python と npm の実導入、Playwright 1.61.0、Chromium と Headless Shell の両方が149.0.7827.55、revision 1228、初回・比較元なし、記録確定、試験未実施。「B 完了」、終了0を確認します。
+- B は先行2件＋残り329件で「専用テスト 331 件成功（先行2件を含む）」、重複・不足・失敗・エラー・スキップ0件。P の2件と N の1件も残りの中で各1回実行し、A・P・N・J の別実行は加算しません。専用全件直後、AT2a 後、AT2b 後も確認用コピーの追跡・ステージ・未追跡・無視はすべて0が必要です。AT2a は同じレビュー ID で独立コピー2件、元の待受の Job 所属、新所有者は Job 外で保護。AT2b は Python と npm の実導入、Playwright 1.61.0、Chromium と Headless Shell の両方が149.0.7827.55、revision 1228、初回・比較元なし、記録確定、試験未実施。「B 完了」、終了0を確認します。
 - C は取得元の完全 SHA と Git blob の照合後、アプリ・テスト・設定・fixture・監査 JSON を練習用の別リポジトリへ入れます。表示の #92 と head は固定応答用です。新規 ID の依存準備、pytest → Vitest → lint → build の各件数・スキップ0・終了0、CLI ランチャー数と要求数の一致、実 Python の予定・観測・照合・許可・停止の件数一致、実 Python と Node 系の Job 残存0、保護対象不変、追加承認0回、記録確定、取得元との再照合、「AT2c 練習完了」「C 完了」を確認します。既存の2練習と同様に練習プロセス内だけ保存先を変えます。本人の通常保存先の ACL は未確認です。
+- B の専用331件の実行中は通常キャッシュ未測定です。Windows の B AT2a、B AT2b、C はそれぞれ練習開始前と環境復元後に、通常の ProgramData と LOCALAPPDATA の `Microsoft/Windows/Caches` の一覧・サイズ・更新時刻だけを比較します。「通常キャッシュ前後比較」で両方が `unchanged` であることを確認します。各練習専用先の直下に `cache-comparison.json` を残します。工程別の通常領域は未測定です。前後一致は途中の一時的な変化や他の場所への影響を除外しません。
+- `changed`（変化）、`unknown`（未取得）、比較記録の欠落なら練習は非ゼロで停止します。専用先の証拠を保全し、実行時刻・同時に動いていた処理を確認します。変化だけで書込元は特定できません。通常の DB を開いたり削除したりせず、ACL も変更しません。J の結果は後続の練習に持ち越しません。WinError 2・5 の再発有無、生成防止による API 失敗・別の場所への書込みの有無も実機で確認します。
 - 中断・不一致・非ゼロ終了なら後続を止めます。確認先と練習開始時に表示されたフォルダーの `ShogiAT\runs\<実行ID>`、`work`、失敗時の標準エラーを保全します。停止不明なら再実行・整理を保留します。停止・所有と記録を確認し、原因解消後に新規ウィンドウ・新規フォルダーでやり直します。head 変更時は再レビューから、A・P・N・J 未完了時や停止不明を解消した後は A からです。同一版で A・P・N・J が確認済みで停止も確定済みなら、J が出した行で新しいウィンドウ2の B から再開します。リンク、ACL、取得先や照合の検査を外して進めないでください。
 
 #### 停止の診断と読み取り専用の確認
@@ -507,6 +513,8 @@ J・C の調査は一般権限の別ウィンドウで、既存プロジェク�
 - `role=0` は pytest 本体、1以降は各 CLI です。`cli_launchers` と `interpreters` を別々に見ます。全 role の `.pending`、`.start`、`.launcher`、実体通知（数字だけのファイル）、`.go`、`.error` の有無を確認します。role 0 は実体通知と許可だけが通常です。`controller_match False` は遅着・未収集・食い違いの手掛かりです。元の判定は書き換えません。
 - `timeline` の作成・起動許可・所属確認・再開・実行許可・停止・Job 解放を追います。`*_ns` は同一 PC の単調時計の順序比較用、`created_filetime` は Windows の作成時刻です。`had_job` は何らかの Job、`in_pytest_job` は pytest Job、`in_launcher_job` は最上位起動元の Job、`in_cli_launcher_job` は当該 CLI 起動元の Job への所属です。`in_job` は各専用 Job の必須確認です。未取得は false や 0 と区別します。
 - `primary_control_failure` と `startup_errors` を別々に確認します。`open_target` は launcher、pytest（親照会）、runtime（実体割当用）の区別です。`missing_notification` があれば理由と手元のファイルを照合します。期限内に届かなかったエラーが後で見つかっても停止確認には使えません。J のテスト結果・管理対象の終了値・J 自体の終了値を分けます。C の初因と最終終了は別です。複合時は停止未完了6 → 記録不備7 → 初因の順です。
+- 期限超過時は J の `controller.json`、C の `logs/pytest.controller.log` と結果・台帳の pytest 子記録で、`runtime_stop_limit`（5秒）、`runtime_stop_seconds`（表示はミリ秒単位）、`runtime_timeout`、`runtime_timeout_phase`、`runtime_problem`、`stopped` を照合します。最初の時間切れがハンドル待機なら `handles`、Job 残存確認なら `jobs`、最終通知照合なら `reconcile` です。例外や通知不足の診断も一緒に残します。5.0秒表示でも `runtime_timeout=true` は停止未完了です。これは期限内の証明がないという意味で、残存を直接示しません。J は非ゼロで B に進まず、AT2c 本番は初因を残して終了6です。停止確認まで再実行・整理を保留します。
+- C の工程別キャッシュ記録の `normal_scope=unmeasured` は通常領域未測定を表します。B・C の練習前後は各練習専用先の `cache-comparison.json` と表示を照合します。管理用の結果・台帳の成否と練習全体の成否を分けます。
 - `cache` は工程別に、最初の `findings` の段階・場所・件数・バイト数、通常領域の `normal` を確認します。更新時刻が seed 付近でも、書込み元は未特定です。キャッシュ比較を行えるのは全対象の停止を確認した後だけです。
 
 独立診断は毎回新しい専用先で venv 作成と seed までを実行します。分離と生成防止を行う `guarded`、分離だけの `split`、分離して子の SystemDrive を外す `missing_drive` の3条件です。後者2条件では専用先に DB ができる可能性があります。専用先だけの生成で、起動・停止・通常領域の確認が成功した場合に限って比較を続け、検出時は比較全体を非ゼロで終えます。通常領域の変化や停止不明で後続を開始しません。記録は全条件で保全し、受入の成功数には加えません。
@@ -533,8 +541,10 @@ N 対象ID・件数/失敗/エラー/スキップ・親子所属/作成時刻一
 N 停止秒/各待機秒・stop_ok/finish_ok・初回通知/最終通知・timeout・phase/api/WinError =
 J 実 pytest・CLI/各終了・ランチャー観測/照合/再開/停止・実体予定/観測/照合/許可/停止・全Job残存 =
 J 初因/phase/open_target/API/WinError・未収集/遅着・管理対象の終了/J自体の終了 =
+J・C 実体停止秒/上限/runtime_timeout/runtime_timeout_phase/runtime_problem/stopped =
 J キャッシュ初出工程/場所/件数/バイト数・通常2か所の変化/未取得・Git差分 =
 B 確認コピー変更/未追跡/無視・全件/失敗/エラー/スキップ・所要・AT2a再占有・AT2b実取得/版・終了 =
+B AT2a・AT2b・C 各練習の通常キャッシュ前後比較（ProgramData/LOCALAPPDATA）・記録 =
 C pytest/Vitest/lint/build 各件数・skip・各終了・所要 =
 C Python 予定/観測/照合/許可/停止・role/phase/API/WinError・初因/最終終了 =
 停止/残存・記録・保護対象・追加承認・環境と現在位置 =

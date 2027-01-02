@@ -113,6 +113,8 @@ class Watch:
                 row["findings"][key] = issue
         if self.before is not None:
             row["normal"] = comparison(self.before, cache_snapshot())
+        else:
+            row["normal_scope"] = "unmeasured"
         if self.diagnostic:
             row["condition"] = self.diagnostic
         if enforce and self.blocked(row):

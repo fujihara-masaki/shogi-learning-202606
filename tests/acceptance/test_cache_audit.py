@@ -11,6 +11,7 @@ from unittest.mock import Mock, patch
 
 import cli_demo
 import cache_audit as audit
+import drill_cache
 from copy_check import Failure
 
 
@@ -84,6 +85,71 @@ class CacheAudit(unittest.TestCase):
         watch = audit.Watch(self.root, self.env, marks, copy=self.copy)
         with self.assertRaises(Failure):
             watch.sample("final")
+
+    def test_private_checks_never_claim_normal_comparison(self):
+        with patch.object(audit, "cache_snapshot") as snapshot:
+            watch = self.watch()
+            row = watch.sample("initial")
+            self.assertTrue(watch.complete())
+        snapshot.assert_not_called()
+        self.assertNotIn("normal", row)
+        self.assertEqual(row["normal_scope"], "unmeasured")
+
+    def drill(self, change=None, *, fail=False):
+        # Only synthetic directories. The inner case redirects LOCALAPPDATA
+        # exactly as Preparation does during a real drill.
+        profile, program = self.root / "user", self.root / "machine"
+        target = self.fake(profile)
+        program.mkdir()
+
+        def execute():
+            case.enterContext(patch.dict(os.environ, LOCALAPPDATA=str(self.copy)))
+            self.fake(self.copy)
+            if change:
+                change(target)
+            if fail:
+                raise AssertionError("original")
+
+        case = unittest.FunctionTestCase(execute)
+        case.local = self.root
+        with patch.dict(os.environ, ProgramData=str(program), LOCALAPPDATA=str(profile)):
+            passed = drill_cache.monitored(case, "C", unittest.TextTestRunner(stream=io.StringIO()))
+        raw = (self.root / "cache-comparison.json").read_text()
+        self.assertNotIn("private-", raw)
+        self.assertNotIn(str(self.root), raw)
+        return passed, json.loads(raw)["normal"]
+
+    def test_drill_compares_original_profile_after_cleanup(self):
+        passed, normal = self.drill()
+        self.assertTrue(passed)
+        self.assertEqual(normal, dict(ProgramData="unchanged", LOCALAPPDATA="unchanged"))
+
+    def test_drill_records_change_without_reading_cache(self):
+        def change(target):
+            (target / "private-new.db").touch()
+
+        passed, normal = self.drill(change)
+        self.assertFalse(passed)
+        self.assertEqual(normal["LOCALAPPDATA"], "changed")
+
+    def test_drill_unavailable_never_passes(self):
+        with patch.object(audit, "cache_snapshot", return_value=dict(ProgramData=None, LOCALAPPDATA={})):
+            passed, normal = self.drill()
+        self.assertFalse(passed)
+        self.assertEqual(normal["ProgramData"], "unknown")
+
+    def test_failed_drill_still_records_comparison(self):
+        passed, normal = self.drill(fail=True)
+        self.assertFalse(passed)
+        self.assertEqual(normal["LOCALAPPDATA"], "unchanged")
+
+    def test_drill_preserves_interrupt_on_comparison_save_failure(self):
+        case = SimpleNamespace(local=self.root)
+        runner = Mock()
+        runner.run.side_effect = KeyboardInterrupt
+        with patch.object(audit, "cache_snapshot", return_value=dict(ProgramData={}, LOCALAPPDATA={})), \
+                patch.object(Path, "open", side_effect=OSError), self.assertRaises(KeyboardInterrupt):
+            drill_cache.monitored(case, "B AT2b", runner)
 
     def test_unavailable_both_times_is_not_unchanged(self):
         with patch.object(audit, "cache_snapshot", return_value=dict(ProgramData=None, LOCALAPPDATA={})):

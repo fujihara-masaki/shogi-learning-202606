@@ -15,6 +15,7 @@ import evidence
 import github_read as github
 import inquiry
 import locations
+import python_process
 import resolution
 import reviews
 
@@ -256,6 +257,47 @@ class Pipeline(unittest.TestCase):
         for name in STAGES[1:]:
             self.assertEqual(data["stages"][name]["state"], "未実施")
         self.assertIn(data["id"], self.run_case(6)["reason"])
+        self.assertEqual(self.called, ["pytest"])
+
+    def late_reconcile(self, checks, name):
+        entry = checks.data["children"][-1]
+        entry.update(runtime_timeout=True, runtime_timeout_phase="reconcile",
+                     runtime_stop_seconds=5.0, runtime_stop_limit=5, runtime_problem="stop_after_ready",
+                     runtime_jobs_empty=True, launcher_jobs_empty=True)
+        entry["diagnostic"] = python_process.diagnosis(entry, "pytest", None)
+
+    def test_reconcile_timeout_keeps_failure_and_blocks_retry(self):
+        self.mode["pytest"] = "both"
+        self.hook = self.late_reconcile
+        data = self.run_case(6)
+        first = data["first_failure"]
+        self.assertEqual((first["stage"], first["code"], first["exit_code"]), ("pytest", 4, 21))
+        self.assertEqual(data["stop"], "停止未完了")
+        self.assertIn("整理・再実行を保留", data["next"])
+        folder = self.case.root / "runs" / data["id"]
+        for file in ("result.md", "logs/pytest.controller.log"):
+            self.assertIn("runtime_timeout_phase", (folder / file).read_text(encoding="utf-8"))
+        self.assertTrue((self.case.root / data["work"] / "repo").is_dir())
+        for name in STAGES[1:]:
+            self.assertEqual(data["stages"][name]["state"], "未実施")
+        self.assertIn(data["id"], self.run_case(6)["reason"])
+        self.assertEqual(self.called, ["pytest"])
+
+    def test_reconcile_timeout_overrides_recording_failure(self):
+        self.mode["pytest"] = "both"
+        self.hook = self.late_reconcile
+        with test_dependencies.fail_result_write():
+            data = self.run_case(6)
+        self.assertIn("未確定", data["recording"])
+        self.assertEqual(data["first_failure"]["exit_code"], 21)
+        self.assertEqual(self.called, ["pytest"])
+
+    def test_reconcile_timeout_even_after_pytest_exit_zero(self):
+        self.mode["pytest"] = "left"
+        self.hook = self.late_reconcile
+        data = self.run_case(6)
+        self.assertEqual(data["stages"]["pytest"]["process_exit"], 0)
+        self.assertEqual(data["stop"], "停止未完了")
         self.assertEqual(self.called, ["pytest"])
 
     def test_controller_log_failure_preserves_pytest_exit(self):

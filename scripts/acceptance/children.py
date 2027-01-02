@@ -100,6 +100,10 @@ def stop_diagnostic(entry):
               "in_job", "running_at_sample", "signaled_at_check", "signaled", "wait_seconds", "stopped")
     try:
         result = {k: entry.get(k) for k in keys}
+        for key in ("runtime_stop_limit", "runtime_stop_seconds", "runtime_timeout",
+                    "runtime_timeout_phase", "runtime_problem"):
+            if key in entry:
+                result[key] = entry[key]
         result["members"] = None
         if "members" in entry:
             result["members"] = [{k: item.get(k) for k in fields} for item in entry["members"]]

@@ -3,7 +3,6 @@ import hashlib
 import os
 import sys
 import tempfile
-import unittest
 from pathlib import Path
 from unittest.mock import patch
 
@@ -15,6 +14,7 @@ import prepare
 import resolution
 import storage
 from test_prepare import git, pull
+import drill_cache
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -132,7 +132,6 @@ if __name__ == "__main__":
         sys.exit("取得元の完全な SHA が必要です")
     case = Drill()
     case.sha = sys.argv[1]
-    result = unittest.TextTestRunner().run(case)
-    if not result.wasSuccessful() or result.skipped:
+    if not drill_cache.run(case, "C"):
         sys.exit("AT2c 練習未完了。証拠と作業先を保全し、停止状況を確認")
     print("AT2c 練習完了  追加承認0回・保護対象不変・停止と記録確認済み")
